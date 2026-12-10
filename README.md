@@ -24,6 +24,8 @@ any other agent at it before it starts.
 | [BoxTools/4](apps/BoxTools/4/) | Box Tools 4.32.0.1324, machine-wide, which then updates itself. Needs .NET Framework 4.8, which Windows 10 and 11 already have (enforced with a requirement rule). |
 | [Zotero/10](apps/Zotero/10/) | Zotero 10.0.8, x64, all users, with Zotero's own updater |
 | [BeekeeperStudio/6](apps/BeekeeperStudio/6/) | Beekeeper Studio 6.3.5, x64, all users, from the vendor's MSI (no self-updates), plus the Visual C++ Redistributable it needs if the device lacks it |
+| [NetSupportSchoolStudent/14-Ephraim](apps/NetSupportSchoolStudent/14-Ephraim/) | The NetSupport School 14.00.0015 Student (no Tutor), licensed from the install command, in room Ephraim. Built locally: the MSI is behind NetSupport's customer sign-in. |
+| [NetSupportSchoolStudent/14-Nephi](apps/NetSupportSchoolStudent/14-Nephi/) | The same Student in room Nephi. Assign only one of the two NetSupport apps to a device. |
 
 ## Layout
 
@@ -118,6 +120,12 @@ Then:
      published checksum where there is one; `python3 tools/inspect_installer.py <URL>`
      downloads the file and prints its SHA-256 to compare. Downloaded files land at the top of
      the package, under the URL's file name, or under `file` if you set it.
+     An installer with no public URL, only behind the vendor's customer sign-in, takes
+     `"manual"` (where to get it) instead of `"url"`, plus `file` and `sha256`. `build.py`
+     then expects the file in `.cache/downloads/` under that name; CI checks the app but never
+     builds or tests it, so build it locally (see [Locally](#locally)). The website says so
+     on its card. [NetSupportSchoolStudent/14-Ephraim](apps/NetSupportSchoolStudent/14-Ephraim/)
+     is an example.
    - **`version`:** used in the CI artifact name.
    - **`setupFile`:** the file Intune runs. For an app without scripts, that's the installer
      (one of the downloads). With scripts, it's normally `Install.ps1`.
@@ -293,6 +301,10 @@ python3 tools/build.py --check             # validate every app.json, no downloa
 Downloads are cached in `.cache/downloads/`, so rebuilding doesn't fetch them again. A hash
 mismatch stops the build.
 
+For an app with a `"manual"` download (an installer behind a vendor sign-in), get the file
+yourself, put it in `.cache/downloads/` under the name in its `app.json`, and build the app as
+above. Without the file, `build.py` says where to get it and stops; `--all` skips such apps.
+
 `tools/intunewin.py` writes the same format as Microsoft's Win32 Content Prep Tool, including,
 for an MSI setup file, the MSI's product name and details (`MsiInfo`). When the package is
 uploaded, Intune uses them to pre-fill the app's name and publisher, plain `msiexec /i` and
@@ -313,7 +325,8 @@ On every push that touches `apps/`, `tools/`, `site/`, the Worker (`worker.js`,
    `tools/msi.py`, `tools/test_app.py` or the workflow's `build` or `test` job. It compares a
    push with the commit before it, and a new branch's first push with `main`, so a pull request
    builds only what it changes. The other tools only help write apps, so changing them builds
-   nothing.
+   nothing. Apps with a `"manual"` download are never built here (CI can't get their
+   installer); step 1 still checks them.
 3. tests each of those apps on a Windows runner (below), next to the builds, unless that exact
    package already passed
 4. on `main` only: publishes a release for each built app with `"release": true`, then
@@ -403,7 +416,8 @@ are renders of it). For each app it shows:
 - the download, one bundle with the `.intunewin`, `Detect.ps1` (if any) and
   `Intune settings.txt`: the release's `.zip` for apps with `"release": true`, otherwise the
   newest CI build from `main` (GitHub sign-in needed; it expires after 14 days, and the site
-  then says how to rebuild it)
+  then says how to rebuild it). For an app CI can't build (a `"manual"` download), it says
+  where to get the installer and how to build it locally instead.
 - the **Intune app settings** table from the app's README; clicking a command selects it for
   Ctrl+C (the page never writes to the clipboard, so ClickFix protections stay quiet)
 - the **Detection rule** table from the README, or `Detect.ps1` in full, with download

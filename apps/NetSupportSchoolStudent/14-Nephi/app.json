@@ -1,0 +1,12 @@
+{
+  "name": "NetSupport School Student 14.00.0015 (Nephi)",
+  "version": "14.00.0015",
+  "setupFile": "Install.ps1",
+  "downloads": [
+    {
+      "manual": "NetSupport School 14.00.0015, the MSI download for customers in NetSupport's My Support area (sign-in required), or from your NetSupport reseller",
+      "file": "NetSupport School.msi",
+      "sha256": "e951abe46052119941444be2db2957d1cc31fce6c6574ba19dbf1f2fd5cf74a8"
+    }
+  ]
+}

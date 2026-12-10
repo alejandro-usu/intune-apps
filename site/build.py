@@ -18,6 +18,8 @@ Each download is the whole bundle tools/build.py writes to out/<app>/: the .intu
 Detect.ps1 (if any) and "Intune settings.txt". Apps with "release": true link to the
 <artifact>.zip asset of their GitHub Release (permanent, public). Other apps link to the newest
 unexpired CI artifact built on main, which is the same folder (GitHub sign-in needed, expires).
+Apps CI can't build (a "manual" download in app.json; see tools/build.py) say how to build them
+locally instead.
 
 Usage:
     python3 site/build.py [--releases FILE] [--artifacts FILE] [--out _site]
@@ -145,9 +147,22 @@ def unexpired(artifact):
     return expires > datetime.datetime.now(datetime.timezone.utc)
 
 
+def local_build(app, manifest, contents, logo_link):
+    """What an app CI can't build shows instead of a download: how to build it locally."""
+    manual = build.manual_downloads(manifest)
+    files = " and ".join(f"<code>{html.escape(build.download_name(dl))}</code>" for dl in manual) or "an installer"
+    where = " ".join(f"{inline_plain(dl['manual'])}." for dl in manual)
+    return (f'<div class="bundle">{logo_link.strip()}</div>'
+            f'<p class="note">Built locally, not by CI: {files} can\'t be downloaded automatically. {where} '
+            f'Put it in <code>.cache/downloads/</code> in a clone of this repo and run '
+            f'<code>python3 tools/build.py {html.escape(app)}</code>. That writes:</p>{contents}')
+
+
 def download_block(app, manifest, artifact, releases, artifacts):
     contents = bundle_contents(app, manifest)
     logo_link = intune_logo_link(app)
+    if build.built_locally(app):
+        return local_build(app, manifest, contents, logo_link)
     if manifest.get("release"):
         release = next((r for r in releases if r.get("tag_name") == artifact and not r.get("draft")), None)
         assets = (release or {}).get("assets", [])
@@ -298,7 +313,7 @@ def main():
     for app in newest_first(build.app_names()):
         manifest, artifact, section = app_section(app, releases, artifacts, args.out)
         sections.append(section)
-        kind = "Release" if manifest.get("release") else "CI build"
+        kind = "Release" if manifest.get("release") else "Local build" if build.built_locally(app) else "CI build"
         image = logo(app, args.out)
         # A toggle: the page starts with no sections shown, and each card adds or removes its own.
         index.append(f'<li><button type="button" class="card{" with-logo" if image else ""}" data-app="{slug(app)}" '
