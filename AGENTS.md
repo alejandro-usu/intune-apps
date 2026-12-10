@@ -6,7 +6,8 @@ reference; the sections linked below explain each rule.
 ## What this repo is
 
 Intune Win32 app packages. Each app is a folder `apps/<Product>/<Series>/` with:
-- `app.json`: its installers, pinned by URL and SHA-256
+- `app.json`: its installers, pinned by URL and SHA-256 (or, for an installer behind a vendor
+  sign-in, by where to get it and SHA-256: a `"manual"` download)
 - `README.md`: the Intune settings a person pastes into Intune, and why
 - `logo.png` and `logo-intune.png`: the app's logo, for the website and for Intune
 - `source/` (optional): scripts packaged with the installers
@@ -30,6 +31,14 @@ package to Intune and pilots it; nothing in this repo talks to Intune.
 - **Set `"release": true` only when the installer's license allows redistribution.** It
   publishes the package as a public GitHub Release. If you can't confirm that, leave it off and
   say so (Box Tools and PyCharm are off).
+- **An installer with no public URL** (behind a vendor's customer sign-in) is a `"manual"`
+  download: `{"manual": "where to get it", "file": "<name>", "sha256": "..."}`. A person puts it
+  in `.cache/downloads/` and builds the app locally; CI checks the app but can't build or test
+  it, and it can't have `"release": true`. With no vendor checksum, check the file's Authenticode
+  signature and say so ([NetSupportSchoolStudent/14-Ephraim](apps/NetSupportSchoolStudent/14-Ephraim/)).
+- **License keys and serial numbers never go in the repo.** Put placeholders such as
+  `"<SERIAL>"` in the README's command, have the script refuse them, and tell the person to
+  fill them in in Intune.
 - **Keep the README tables machine-readable.** `tools/build.py`, `tools/test_app.py` and
   `site/build.py` parse the `## Intune app settings` and `### Detection rule` sections: each
   heading followed by a two-column table, commands in backticks, and row names as the existing
@@ -69,7 +78,9 @@ Follow [Adding an app](README.md#adding-an-app) and
    the way it's needed, recommend that instead of a package.
 2. Start from the closest existing app or `apps/_template`: [Python/3.15](apps/Python/3.15/)
    (an EXE, no scripts), [BoxTools/4](apps/BoxTools/4/) (an MSI that updates itself),
-   [PyCharm/2026.2-Python3.15](apps/PyCharm/2026.2-Python3.15/) (scripts and a dependency).
+   [PyCharm/2026.2-Python3.15](apps/PyCharm/2026.2-Python3.15/) (scripts and a dependency),
+   [NetSupportSchoolStudent/14-Ephraim](apps/NetSupportSchoolStudent/14-Ephraim/) (an MSI behind
+   a sign-in, licensed from the install command, detected by script).
 3. `python3 tools/inspect_installer.py <URL, file or Product/Series>` prints the SHA-256, the
    installer type and suggested commands.
 4. Write the README like the existing ones: where each file came from (URL, hash source, date
@@ -86,7 +97,8 @@ Follow [Adding an app](README.md#adding-an-app) and
 
 - With Python 3.9+ and `pip install cryptography olefile`: `python3 tools/build.py --check`
   (every manifest, no downloads), then `python3 tools/build.py <Product>/<Series>` (downloads,
-  checks hashes, builds and verifies the package).
+  checks hashes, builds and verifies the package). A `"manual"` app builds only with its file in
+  `.cache/downloads/`; `--all` skips it otherwise.
 - Work on a branch and open a pull request. CI's `check`, `build (<app>)` and `test (<app>)`
   jobs must pass. When `test` fails, its `test-logs-<Product>-<Series>` artifact has each
   command's output and the apps' own logs.

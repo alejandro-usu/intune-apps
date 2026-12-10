@@ -4,6 +4,8 @@ name: Build Intune packages
 # on them (all apps when the build itself changed: BUILD_FILES below, or this workflow's build or
 # test job). It compares with the commit before the push, or, for a new branch, with main.
 # "[skip build]" in the pushed commit's message skips the builds; the checks and the site still run.
+# Apps with a "manual" download in app.json (an installer behind a vendor sign-in) are checked,
+# but never built or tested here: CI has no copy of the installer. A person builds them locally.
 # On demand (Actions tab → Run workflow): builds the named app, all of them, or none.
 # Daily: builds nothing and refreshes the site, so it stops offering CI builds once they expire.
 # Each app it builds is also installed, detected and uninstalled on a Windows runner, the way
@@ -117,6 +119,9 @@ jobs:
           with open(WORKFLOW, encoding="utf-8") as f:
               workflow = f.read()
           known = build.app_names()
+          # Apps with a "manual" download (an installer behind a vendor sign-in): CI has no copy,
+          # so it never builds them; a person builds them locally (tools/build.py).
+          local = {a for a in known if build.built_locally(a)}
           event = os.environ["EVENT"]
           if event == "schedule":
               apps = []  # only refresh the site
@@ -126,6 +131,9 @@ jobs:
                   apps = known
               elif wanted == "none":
                   apps = []
+              elif wanted in local:
+                  sys.exit(f"{wanted} is built locally, not by CI: its installer can't be downloaded "
+                           "here. See its README.")
               elif wanted in known:
                   apps = [wanted]
               else:
@@ -156,6 +164,10 @@ jobs:
                               break
                           apps |= more
                       apps = sorted(apps)
+          skipped = sorted(set(apps) & local)
+          if skipped:
+              print("Built locally, so not here:", ", ".join(skipped))
+          apps = sorted(set(apps) - local)
           print("Apps to build:", apps or "none")
           # Part of each test's fingerprint: a change to the test job retests every package.
           test_job = hashlib.sha256(jobs(workflow, ["test"]).encode()).hexdigest()[:16]

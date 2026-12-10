@@ -19,13 +19,19 @@ Each app folder has an app.json manifest:
                                             public GitHub Release, for permanent downloads. Only
                                             for installers whose license allows redistribution.
       "downloads": [                        installers to fetch into the package
-        {"url": "https://...", "sha256": "...", "file": "optional-name.exe"}
+        {"url": "https://...", "sha256": "...", "file": "optional-name.exe"},
+        {"manual": "where to get it", "file": "name.msi", "sha256": "..."}
       ]
     }
 
+A download with "manual" instead of "url" is an installer this script can't fetch, because the
+vendor only hands it out after a sign-in. Get it yourself, put it in .cache/downloads/ under its
+"file" name, and the build checks its SHA-256 like any other. CI has no copy, so it never builds
+such an app (or an app that depends on one); build it locally.
+
 For each app, this script:
-  1. downloads every file in "downloads" into .cache/downloads/ (reused on later runs)
-     and stops if a SHA-256 doesn't match
+  1. downloads every file in "downloads" into .cache/downloads/ (reused on later runs), or for a
+     "manual" one, takes it from there, and stops if a SHA-256 doesn't match
   2. stages source/ (optional) plus the downloads in out/<app>/staging/
   3. writes out/<app>/<setupFile stem>.intunewin and verifies it
   4. puts what Intune needs next to it, so out/<app>/ is everything to upload: Detect.ps1 (if
@@ -84,7 +90,14 @@ def load_manifest(app):
             errors.append(f'"{key}" must be a non-empty string')
     names = set()
     for i, dl in enumerate(manifest.get("downloads", [])):
-        if not str(dl.get("url", "")).startswith("https://"):
+        if "manual" in dl:
+            if not isinstance(dl["manual"], str) or not dl["manual"].strip():
+                errors.append(f"downloads[{i}].manual must say where to get the file")
+            if "url" in dl:
+                errors.append(f'downloads[{i}] has both "url" and "manual"; give one')
+            if not dl.get("file"):
+                errors.append(f'downloads[{i}] needs a "file" name, since it has no URL')
+        elif not str(dl.get("url", "")).startswith("https://"):
             errors.append(f"downloads[{i}].url must be an https URL")
         if not re.fullmatch(r"[0-9a-f]{64}", str(dl.get("sha256", ""))):
             errors.append(f"downloads[{i}].sha256 must be 64 lowercase hex characters")
@@ -98,6 +111,8 @@ def load_manifest(app):
             errors.append(f'"dependsOn" must name another app ({", ".join(app_names())})')
     if "release" in manifest and not isinstance(manifest["release"], bool):
         errors.append('"release" must be true or false')
+    if manifest.get("release") and manual_downloads(manifest):
+        errors.append('"release" can\'t be true with a "manual" download: CI can\'t build the app')
     for logo in ("logo.png", "logo-intune.png"):
         if not os.path.isfile(os.path.join(app_dir, logo)):
             errors.append(f"the app's folder has no {logo} (see App logos in the README)")
@@ -109,6 +124,23 @@ def load_manifest(app):
     if errors:
         sys.exit(f"{app}/app.json:\n  " + "\n  ".join(errors))
     return manifest
+
+
+def manual_downloads(manifest):
+    """The downloads this script can't fetch: "manual" instead of "url" (see the docstring)."""
+    return [dl for dl in manifest.get("downloads", []) if "manual" in dl]
+
+
+def built_locally(app):
+    """Whether only a person can build the app: it, or an app it depends on, has a "manual"
+    download, which CI has no copy of."""
+    current = app
+    while current:
+        manifest = load_manifest(current)
+        if manual_downloads(manifest):
+            return True
+        current = manifest.get("dependsOn")
+    return False
 
 
 def artifact_name(app, manifest):
@@ -191,6 +223,18 @@ def open_url(url):
 def fetch(dl):
     """Return the path of the cached, hash-checked download."""
     os.makedirs(CACHE, exist_ok=True)
+    if "manual" in dl:
+        # Put there by a person, under its own name; check it like a download.
+        path = os.path.join(CACHE, download_name(dl))
+        if not os.path.isfile(path):
+            sys.exit(f"{download_name(dl)} can't be downloaded automatically. Get it from: {dl['manual']}\n"
+                     f"Then put it in {CACHE} as {download_name(dl)} and run this again.")
+        actual = sha256(path)
+        if actual != dl["sha256"]:
+            sys.exit(f"SHA-256 mismatch for {path}\n  expected {dl['sha256']}\n  got      {actual}\n"
+                     "It's a different file from the one app.json pins (another version?).")
+        print(f"  have {download_name(dl)} (put there by hand; hash OK)")
+        return path
     # Key the cache by hash, so two apps can use different files with the same name.
     path = os.path.join(CACHE, f"{dl['sha256'][:12]}-{download_name(dl)}")
     if os.path.isfile(path) and sha256(path) == dl["sha256"]:
@@ -274,6 +318,12 @@ def main():
     if not apps:
         parser.error("name an app, or pass --all / --list / --check")
     for app in apps:
+        if args.all and app in app_names():
+            missing = [download_name(dl) for dl in manual_downloads(load_manifest(app))
+                       if not os.path.isfile(os.path.join(CACHE, download_name(dl)))]
+            if missing:
+                print(f"== {app}: skipped, it needs {', '.join(missing)} in {CACHE} (see its README)")
+                continue
         build(app)
 
 
