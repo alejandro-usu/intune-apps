@@ -64,10 +64,20 @@ install command (below), so the `.intunewin` is the same for any NetSupport Scho
 | Detection rules | Custom script: [`Detect.ps1`](Detect.ps1), "Run script as 32-bit process" = **No** |
 
 **Replace the four placeholders in the install command** with your NetSupport School license
-details, as NetSupport issued them: licensee name, serial number, maximum clients and
-authorisation code (`0x` and 8 hex digits). Keep the quotes. `Install.ps1` stops with an error if
-any is missing or still a placeholder, and the MSI rejects a wrong authorisation code (exit
-code 1603; nothing is installed). **Never put the license in this repo**: it's public.
+details. NetSupport's license sheet labels them differently from the MSI:
+
+| Placeholder | Line on NetSupport's license sheet | MSI property |
+|---|---|---|
+| `<LICENSEE>` | **Company Name** | `NSM_LICENCEE` |
+| `<SERIAL>` | **Serial Number** | `NSM_SERIALNO` |
+| `<MAXCLIENTS>` | **Clients** | `NSM_MAXCLIENTS` |
+| `<AUTHCODE>` | **License Code** (`0x` and 8 hex digits) | `NSM_AUTHCODE` |
+
+Copy each one exactly as the sheet has it, including the Company Name's spaces and capitals,
+and keep the quotes. **Expiry** on the sheet needs nothing here when it says Never (as
+tested). `Install.ps1` stops with an error if any value is missing or still a placeholder, and
+the MSI rejects a wrong License Code (exit code 1603; nothing is installed). **Never put the
+license in this repo**: it's public.
 
 The license isn't a secret from the devices: the install writes it to `NSM.LIC` in the install
 folder, and it's in the logs (the Intune agent's, which record the install command, the
