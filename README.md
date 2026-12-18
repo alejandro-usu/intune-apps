@@ -26,6 +26,7 @@ any other agent at it before it starts.
 | [BeekeeperStudio/6](apps/BeekeeperStudio/6/) | Beekeeper Studio 6.3.5, x64, all users, from the vendor's MSI (no self-updates), plus the Visual C++ Redistributable it needs if the device lacks it |
 | [NetSupportSchoolStudent/14-Ephraim](apps/NetSupportSchoolStudent/14-Ephraim/) | The NetSupport School 14.00.0015 Student (no Tutor), licensed from the install command, in room Ephraim. Built locally: the MSI is behind NetSupport's customer sign-in. |
 | [NetSupportSchoolStudent/14-Nephi](apps/NetSupportSchoolStudent/14-Nephi/) | The same Student in room Nephi. Assign only one of the two NetSupport apps to a device. |
+| [LapLogoff/2](apps/LapLogoff/2/) | LapLogoff 2.0.0: signs out whoever is at the console when a laptop's lid closes, for shared laptops such as testing centers. Our own code, compiled on the device; nothing to download. |
 
 ## Layout
 
