@@ -80,12 +80,12 @@ starts and uninstalls, not that it signs anyone out).
 | Device restart behavior | Determine behavior based on return codes |
 | Return codes | defaults |
 | OS architecture | x64 |
-| Minimum OS | Windows 11 24H2 (tested on 25H2; not on 23H2, where Fast First Sign-in works differently) |
+| Minimum OS | Windows 11 24H2 (tested on 25H2). Not for 23H2: see [Windows 11 23H2](#windows-11-23h2) |
 | Disk space required | 1 MB |
 | Requirement rule (C# compiler) | File. Path `C:\Windows\Microsoft.NET\Framework64\v4.0.30319`, File or folder `csc.exe`, Property: File or folder exists, Associated with a 32-bit app on 64-bit clients: No |
 | Detection rules | Custom script: [`Detect.ps1`](Detect.ps1), "Run script as 32-bit process" = **No** |
 | Dependencies | None |
-| Supersedence | The old LapLogoff app, **Uninstall previous version** = **Yes** (see [Replacing LapLogoff 1](#replacing-laplogoff-1)) |
+| Supersedence | The old LapLogoff app, **Uninstall previous version** = **Yes**. While some devices are still on 23H2, also assign both apps with a Windows version filter (see [Replacing LapLogoff 1](#replacing-laplogoff-1)) |
 
 Both commands use plain `powershell.exe`, because Intune doesn't expand environment variables
 in the uninstall command. Intune starts it as 32-bit PowerShell, and the scripts relaunch
@@ -125,9 +125,11 @@ program is running right now: the task starts it again within 5 minutes if it st
   no "apps are preventing sign-out" screen left for the next person to cancel. (LapLogoff 1 asked
   Windows to sign out normally, which an app with unsaved work could hold up.)
 - **Lid closed at the sign-in screen,** or the lid opening: it does nothing but log it. With
-  Fast First Sign-in, the session at the console while the sign-in screen shows belongs to
-  Windows' own `WsiAccount` (see [Why version 2](#why-version-2)); LapLogoff never signs that
-  account out, because that would interfere with the next person's sign-in.
+  Fast First Sign-in on 24H2 and later, the session at the console while the sign-in screen
+  shows belongs to Windows' own `WsiAccount` (see [Why version 2](#why-version-2)); LapLogoff
+  never signs that account out, because that would interfere with the next person's sign-in.
+  On 23H2 that session belongs to another account, which LapLogoff would sign out: see
+  [Windows 11 23H2](#windows-11-23h2).
 - **Remote Desktop sessions** are never signed out: only the session at the console is.
 - **Everyone is signed out, staff included.** To use a laptop with the lid closed (with an
   external monitor), this app must not be on it.
@@ -148,6 +150,25 @@ whatever the action is, but with **Sleep** the laptop goes to sleep as the sign-
 the sign-out may finish only when it wakes. With Shared PC mode, leave **Set Power Policies**
 unset, or it sets the lid action to Sleep.
 
+## Windows 11 23H2
+
+LapLogoff 2 isn't for devices on Windows 11 23H2 with Fast First Sign-in on, and it hasn't been
+tested on 23H2 at all. Keep LapLogoff 1 on those devices until they're upgraded:
+[Replacing LapLogoff 1](#replacing-laplogoff-1) shows how.
+
+- Signing people out should work on 23H2 too. The lid notification, `WTSLogoffSession` and the
+  C# compiler were all part of Windows long before 23H2.
+- The problem is the sign-in screen. On 23H2, Fast First Sign-in keeps a session waiting there,
+  and it belongs to a local `defaultuser1000NN` account, not `WsiAccount`. Closing the lid at
+  the sign-in screen would make LapLogoff sign that session out. On a 23H2 laptop with Shared PC
+  mode (October 2026), just disconnecting that session (`tsdiscon`) made the next sign-out hang
+  at "Just a moment", twice, and each time the laptop needed a hard restart. Signing it out
+  hasn't been tried.
+- Adding `defaultuser1000NN` to `IsWindowsSignInAccount` isn't a fix. Fast First Sign-in
+  [connects each new non-admin Entra ID account to one of those local accounts](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-authentication#enablefastfirstsignin),
+  so a student's own session probably has that name too, and LapLogoff would stop signing
+  students out.
+
 ## Replacing LapLogoff 1
 
 LapLogoff 1 installed `C:\Program Files\USU\LapLogoff\laplogoff.exe` and the scheduled task
@@ -156,8 +177,41 @@ LapLogoff 1 installed `C:\Program Files\USU\LapLogoff\laplogoff.exe` and the sch
 version 2's files or task.
 
 In Intune, make LapLogoff 2.0.0 supersede the old app with **Uninstall previous version** =
-**Yes**, so Intune runs the old app's uninstall script first. Then remove the old app's Required
-assignments, or Intune reinstalls it.
+**Yes**, so Intune runs the old app's uninstall script first. How to assign the two apps depends
+on whether any devices are still on Windows 11 23H2.
+
+**Every device on 24H2 or later:** assign LapLogoff 2.0.0 as Required, and remove the old app's
+Required assignments.
+
+**Some devices still on 23H2** (during a phased Windows upgrade, for example): let each device's
+Windows version decide which app it gets. Make an Intune assignment filter for Windows with this
+rule, or use one your tenant already has with the same rule:
+
+```
+(device.osVersion -startsWith "10.0.26") or (device.osVersion -startsWith "10.0.28")
+```
+
+It matches builds that start with 10.0.26 (Windows 11 24H2, 25H2 and 26H2: 26100, 26200 and
+26300) or 10.0.28, but not 23H2 (22631). Check it with the filter's **Preview devices** first.
+Then:
+
+- LapLogoff 2.0.0: Required, with the filter set to **Include filtered devices in assignment**.
+- The old app: keep its Required assignments, with the same filter set to **Exclude filtered
+  devices from assignment**.
+
+A device on 23H2 keeps LapLogoff 1. Once Intune sees its new Windows version, at a check-in
+after the upgrade, the filter moves it from the old app's assignment to LapLogoff 2's, so Intune
+uninstalls LapLogoff 1 and installs LapLogoff 2. Until then, closing its lid signs no one out
+(LapLogoff 1 doesn't work on 24H2 and later with Fast First Sign-in on). When no devices are
+left on 23H2, remove the old app's assignments.
+
+Don't count on the **Minimum OS** requirement alone to keep LapLogoff 2 away from 23H2 devices.
+Microsoft's [supersedence documentation](https://learn.microsoft.com/intune/app-management/deployment/configure-win32-supersedence)
+doesn't say whether Intune still uninstalls the old app on a device where the new one isn't
+applicable (its examples assume both are), and an admin on
+[Microsoft Q&A](https://learn.microsoft.com/answers/questions/1687179/superseding-win32-app-not-installing-after-superse)
+reported exactly that: the old app uninstalled, and the new one blocked by its requirement. A
+23H2 device would be left with neither.
 
 LapLogoff 1's uninstall script removes its task but not its file: the copy running in
 `WsiAccount`'s session keeps `laplogoff.exe` in use, so `Remove-Item` fails. The script still
@@ -192,6 +246,7 @@ Sign-in on, LapLogoff 1 installed, December 18, 2026. Each script ran as SYSTEM 
 ## Pilot test
 
 Still to check through Intune on a pilot device. Tested on <device>, <date>:
+- [ ] If some devices are still on 23H2: one in the assigned groups keeps LapLogoff 1 and doesn't get LapLogoff 2
 - [ ] Install from Intune succeeds, and the transcript's `Host Application` is the `Sysnative` PowerShell
 - [ ] Detection reports installed afterwards
 - [ ] Task Manager → Details shows `LapLogoff.exe` running as `SYSTEM`
@@ -211,5 +266,5 @@ Still to check through Intune on a pilot device. Tested on <device>, <date>:
 | Install fails | `LapLogoff-Install.log`: a compiler error, or "isn't running after starting the task" with the task's last result. Then `LapLogoff-Activity.log`. |
 | Closing the lid doesn't sign out | `LapLogoff-Activity.log`: is there a "Lid closed" line at that time? If not, check `LapLogoff.exe` is running (Task Manager → Details, as SYSTEM). If it says "nobody is signed in", the session wasn't at the console. |
 | Signed out, but only after the lid opens again | The lid close action is Sleep: see [Power settings](#power-settings). |
-| Closing the lid at the sign-in screen signs something out | It shouldn't: the log names the console session's account only when it's `WsiAccount`. If another Windows-managed account shows up there, it needs adding to `IsWindowsSignInAccount` in `LapLogoff.cs`. |
+| Closing the lid at the sign-in screen signs something out | On 23H2 with Fast First Sign-in, it does: see [Windows 11 23H2](#windows-11-23h2). On 24H2 and later it shouldn't: the log names the console session's account only when it's `WsiAccount`. If another Windows-managed account shows up there, it needs adding to `IsWindowsSignInAccount` in `LapLogoff.cs`. |
 | LapLogoff 1 on a device: why doesn't it work? | `Get-Process laplogoff -IncludeUserName` shows its one copy running as `WsiAccount`, and `Get-ScheduledTask LapLogoff \| Get-ScheduledTaskInfo` shows last result `0x800710E0` (a sign-in refused because that copy is "already running"). See [Why version 2](#why-version-2). |
