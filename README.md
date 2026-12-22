@@ -28,6 +28,7 @@ any other agent at it before it starts.
 | [NetSupportSchoolStudent/14-Nephi](apps/NetSupportSchoolStudent/14-Nephi/) | The same Student in room Nephi. Assign only one of the two NetSupport apps to a device. |
 | [PosForDotNet/1.14](apps/PosForDotNet/1.14/) | Microsoft POS for .NET 1.14.1, all users, the point-of-service library Innosoft Fusion's client lists as a prerequisite. Needs .NET Framework 4.8 (requirement rule). |
 | [LapLogoff/2](apps/LapLogoff/2/) | LapLogoff 2.0.0: signs out whoever is at the console when a laptop's lid closes, for shared laptops such as testing centers. Our own code, compiled on the device; nothing to download. |
+| [ArcCheckinAccount/1](apps/ArcCheckinAccount/1/) | ARC Check-in Account 1.0.0: a local account, ArcCheckin, that signs in automatically and opens Innosoft Fusion (a per-user ClickOnce app) on the Aggie Recreation Center's check-in PCs. Scripts only; nothing to download. |
 
 ## Layout
 
