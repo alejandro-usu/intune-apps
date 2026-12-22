@@ -1,0 +1,11 @@
+{
+  "name": "Microsoft POS for .NET 1.14.1",
+  "version": "1.14.1708.8001",
+  "setupFile": "PosForDotNet-1.14.1.msi",
+  "downloads": [
+    {
+      "url": "https://download.microsoft.com/download/9/4/4/9444e977-da6d-469f-8da9-782f0c13cf30/PosForDotNet-1.14.1.msi",
+      "sha256": "6cecf22600a4430a1d80573ac74049e8befd3b32b6dddb10b1931a2a1b654e36"
+    }
+  ]
+}
