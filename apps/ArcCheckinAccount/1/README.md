@@ -370,7 +370,7 @@ Version 1.0.2, 2026-12-23, starting from the VM with 1.0.1 installed and Fusion 
 **The test check-in PC.** A Dell OptiPlex on Windows 11 Enterprise 25H2, Entra joined and Intune managed.
 On 2026-12-22 it had university policies, Shared PC mode, and ArcCheckin set up by hand with
 Fusion in its Startup folder. Version 1.0.0's install ran over SSH as SYSTEM from 32-bit
-`cmd.exe`, while ArcCheckin was signed in. Then Intune wiped and rebuilt it, three times.
+`cmd.exe`, while ArcCheckin was signed in. Then Intune wiped and rebuilt it, four times.
 
 | Test | Result |
 |---|---|
@@ -380,6 +380,7 @@ Fusion in its Startup folder. Version 1.0.0's install ran over SSH as SYSTEM fro
 | Intune wipe and Autopilot rebuild (1.0.0 from Intune, during the ESP) | **Failed:** installed at the ESP, then Windows setup turned auto sign-in off when it finished (see [Why version 1.0.1](#why-version-101)). Fixed in 1.0.1. |
 | Intune wipe and Autopilot rebuild, 1.0.1, 2026-12-23, uploaded while Intune was still processing it | The ESP failed with `0x87D1041C`: the PC got 1.0.0's package with 1.0.1's detection script. Once the upload had finished and the Intune agent's retry timer was cleared, 1.0.1 installed. Past the ESP (Continue anyway), the task set auto sign-in up again after Windows setup and restarted the PC; ArcCheckin signed in and Fusion opened. |
 | Intune wipe and Autopilot rebuild, 1.0.1, 2026-12-23 | **Failed:** the ESP passed, but Windows setup restarted the PC after the install, carried on in ArcCheckin's session, then turned auto sign-in off and signed ArcCheckin out. The task had already removed itself, so the PC stayed at the sign-in screen (see [Why version 1.0.2](#why-version-102)). Fixed in 1.0.2. |
+| Intune wipe and Autopilot rebuild, 1.0.2, 2026-12-23 (package processed before the wipe) | **Passed, with nobody touching it.** The ESP passed with no error and stopped at the lock screen. About 8 minutes later the PC restarted by itself; ArcCheckin signed in automatically, and Fusion downloaded with no security prompt and showed its sign-in window 3 minutes after the sign-in. Not checked (they need an admin): `ArcCheckinAccount-Repair.log`, and the task removing itself 24 hours later. |
 
 ## Pilot test
 
