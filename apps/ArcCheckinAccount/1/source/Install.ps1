@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Intune Win32 install script for ARC Check-in Account 1.0.0.
+    Intune Win32 install script for ARC Check-in Account 1.0.1.
 
 .DESCRIPTION
     Runs as SYSTEM. Sets up a check-in PC for Innosoft Fusion, whose client is a per-user
@@ -17,28 +17,43 @@
            launcher exits without doing anything.)
          - policies that remove Lock and Sign out for ArcCheckin: nobody knows its password, so
            once locked or signed out it only comes back with a restart.
+      5. Leaves a repair task (see -Repair) until ArcCheckin has signed in.
     A restart puts it into effect.
 
     Running it again (Intune reinstall) gives ArcCheckin a new password and keeps its profile,
     so Fusion isn't downloaded again.
 
-    Log: C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\ArcCheckinAccount-Install.log
+    -Repair is what the repair task runs, from a copy of this script in
+    C:\Program Files\USU\ARC Check-in Account. When Windows setup (OOBE) finishes, it turns
+    automatic sign-in off and empties the stored password, whoever set them. So when Intune
+    installs this app during Autopilot's Enrollment Status Page, setup undoes step 2 a few
+    minutes later. The task runs at startup, every 5 minutes for a day, and when ArcCheckin
+    signs in. Each time:
+      - ArcCheckin signed in with automatic sign-in still set: done, the task removes itself.
+      - Automatic sign-in still set: nothing to do yet.
+      - Windows setup still running (a defaultuser0 session): wait for it to finish.
+      - Otherwise it sets steps 1 and 2 up again, and restarts the PC if nobody is signed in,
+        at most twice.
+
+    Logs: C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\ArcCheckinAccount-Install.log
+          C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\ArcCheckinAccount-Repair.log
 #>
+param([switch]$Repair)
 $ErrorActionPreference = 'Stop'
 
 # The Intune Management Extension can start a 32-bit PowerShell. Relaunch as 64-bit so that
 # Program Files and HKLM are not redirected to their WOW64 copies.
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
     $powershell64 = Join-Path $env:SystemRoot 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
-    & $powershell64 -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @args
+    $forward = @(); if ($Repair) { $forward += '-Repair' }
+    & $powershell64 -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @forward
     exit $LASTEXITCODE
 }
 
 $AppLogName = 'ArcCheckinAccount'
-$Version = '1.0.0'
+$Version = '1.0.1'
 $LogDir = Join-Path $env:ProgramData 'Microsoft\IntuneManagementExtension\Logs'
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
-Start-Transcript -Path (Join-Path $LogDir "$AppLogName-Install.log") -Append | Out-Null
 
 $UserName = 'ArcCheckin'
 $FullName = 'ARC Check-in'
@@ -50,10 +65,19 @@ $RunValueName = 'Innosoft Fusion'
 $RunCommand = "$env:SystemRoot\System32\rundll32.exe dfshim.dll,ShOpenVerbApplication $FusionUrl"  # no spaces in the path, so no quotes
 $StateKey = 'HKLM:\SOFTWARE\USU\ARC Check-in Account'
 $Winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+# The repair task and its copy of this script. Under Program Files, so only admins can change
+# what the SYSTEM task runs.
+$RepairDir = Join-Path $env:ProgramFiles 'USU\ARC Check-in Account'
+$RepairScript = Join-Path $RepairDir 'Install.ps1'
+$TaskPath = '\USU\'
+$TaskName = 'ARC Check-in Account - repair auto sign-in'
+$MaxRepairRestarts = 2
+$SetupUserName = 'defaultuser0'  # the account Windows setup (OOBE) runs as
 
 # LSA private data ("secrets"): the same store Winlogon reads DefaultPassword from.
 Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class ArcLsaSecret {
     [StructLayout(LayoutKind.Sequential)] struct LSA_UNICODE_STRING { public ushort Length; public ushort MaximumLength; public IntPtr Buffer; }
@@ -109,6 +133,29 @@ public static class ArcProfile {
     [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
     public static extern int CreateProfile(string pszUserSid, string pszUserName, System.Text.StringBuilder pszProfilePath, uint cchProfilePath);
 }
+public static class ArcSessions {
+    [StructLayout(LayoutKind.Sequential)] struct WTS_SESSION_INFO { public int SessionId; public IntPtr WinStationName; public int State; }
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool WTSEnumerateSessions(IntPtr hServer, int Reserved, int Version, out IntPtr ppSessionInfo, out int pCount);
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool WTSQuerySessionInformation(IntPtr hServer, int SessionId, int WTSInfoClass, out IntPtr ppBuffer, out int pBytesReturned);
+    [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr pMemory);
+    // The user names of all sessions someone is signed in to, active or disconnected.
+    public static string[] UserNames() {
+        var names = new List<string>(); IntPtr info; int count;
+        if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out info, out count)) throw new System.ComponentModel.Win32Exception();
+        try {
+            int size = Marshal.SizeOf(typeof(WTS_SESSION_INFO));
+            for (int i = 0; i < count; i++) {
+                var s = (WTS_SESSION_INFO)Marshal.PtrToStructure(new IntPtr(info.ToInt64() + (long)i * size), typeof(WTS_SESSION_INFO));
+                IntPtr buffer; int bytes;
+                if (WTSQuerySessionInformation(IntPtr.Zero, s.SessionId, 5, out buffer, out bytes)) { // 5 = WTSUserName
+                    string name = Marshal.PtrToStringUni(buffer); WTSFreeMemory(buffer);
+                    if (!String.IsNullOrEmpty(name)) names.Add(name);
+                }
+            }
+        } finally { WTSFreeMemory(info); }
+        return names.ToArray();
+    }
+}
 '@
 
 function New-RandomPassword {
@@ -144,9 +191,10 @@ function Test-GroupMember([string]$GroupSid, [string]$MemberSid) {
     return $false
 }
 
-$exitCode = 0
-try {
-    # 1. The account, with a new random password.
+# Steps 1 and 2: the account with a new random password, and automatic sign-in with that
+# password in the LSA secret only. Returns the account's SID; messages go to the host (and
+# so to the install transcript).
+function Set-AccountAndAutoSignIn {
     $password = New-RandomPassword
     $secure = ConvertTo-SecureString $password -AsPlainText -Force
     $user = Get-LocalUser -Name $UserName -ErrorAction SilentlyContinue
@@ -154,40 +202,144 @@ try {
         Set-LocalUser -Name $UserName -Password $secure -FullName $FullName -Description $Description `
             -PasswordNeverExpires $true -UserMayChangePassword $false -AccountNeverExpires
         if (-not $user.Enabled) { Enable-LocalUser -Name $UserName }
-        Write-Output "Account $UserName existed: password reset to a new random one, settings updated."
+        Write-Host "Account $UserName existed: password reset to a new random one, settings updated."
     } else {
         New-LocalUser -Name $UserName -Password $secure -FullName $FullName -Description $Description `
             -PasswordNeverExpires -UserMayNotChangePassword -AccountNeverExpires | Out-Null
-        Write-Output "Created account $UserName."
+        Write-Host "Created account $UserName."
     }
-    $user = Get-LocalUser -Name $UserName
-    $sid = $user.SID.Value
+    $sid = (Get-LocalUser -Name $UserName).SID.Value
 
     if (-not (Test-GroupMember 'S-1-5-32-545' $sid)) {
         Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $sid
-        Write-Output 'Added it to Users.'
+        Write-Host 'Added it to Users.'
     }
     if (Test-GroupMember 'S-1-5-32-544' $sid) {
         Remove-LocalGroupMember -SID 'S-1-5-32-544' -Member $sid
-        Write-Output 'Removed it from Administrators: it must be a standard user.'
+        Write-Host 'Removed it from Administrators: it must be a standard user.'
     }
 
-    # 2. Automatic sign-in, password in the LSA secret only.
     [ArcLsaSecret]::Store('DefaultPassword', $password)
     $password = $null
     if (-not [ArcLsaSecret]::HasValue('DefaultPassword')) { throw 'The LSA secret DefaultPassword is empty after storing it.' }
     foreach ($name in 'DefaultPassword', 'AutoLogonCount') {
-        # DefaultPassword: never leave a plain-text copy. AutoLogonCount: Windows turns automatic
-        # sign-in off once it counts down, which an unattended Windows setup can leave behind.
+        # DefaultPassword: never leave a plain-text copy (Winlogon would use it instead of the
+        # LSA secret). AutoLogonCount: Windows turns automatic sign-in off once it counts down,
+        # which an unattended Windows setup can leave behind.
         if ($null -ne (Get-ItemProperty -Path $Winlogon -Name $name -ErrorAction SilentlyContinue)) {
             Remove-ItemProperty -Path $Winlogon -Name $name
-            Write-Output "Removed Winlogon value $name."
+            Write-Host "Removed Winlogon value $name."
         }
     }
     Set-ItemProperty -Path $Winlogon -Name DefaultUserName -Value $UserName
     Set-ItemProperty -Path $Winlogon -Name DefaultDomainName -Value $env:COMPUTERNAME
     Set-ItemProperty -Path $Winlogon -Name AutoAdminLogon -Value '1'
-    Write-Output "Automatic sign-in on for $env:COMPUTERNAME\$UserName (password in the LSA secret only)."
+    Write-Host "Automatic sign-in on for $env:COMPUTERNAME\$UserName (password in the LSA secret only)."
+    return $sid
+}
+
+# The same checks as Detect.ps1 makes for automatic sign-in.
+function Test-AutoSignIn {
+    $w = Get-ItemProperty -Path $Winlogon
+    if ($w.AutoAdminLogon -ne '1' -or $w.DefaultUserName -ne $UserName -or $w.DefaultDomainName -ne $env:COMPUTERNAME) { return $false }
+    if ($null -ne $w.DefaultPassword -or $null -ne $w.AutoLogonCount) { return $false }
+    return [ArcLsaSecret]::HasValue('DefaultPassword')
+}
+
+function Save-Registry {
+    # Write the registry to disk now. Windows flushes it lazily: in testing, a power cut seconds
+    # after the install kept the new password (SAM) but lost the auto sign-in settings and the
+    # certificate (SOFTWARE), and the PC stopped at the sign-in screen.
+    foreach ($hiveName in 'SOFTWARE', 'SECURITY', 'SAM') {
+        try {
+            $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($hiveName)
+            if ($key) { $key.Flush(); $key.Close() }
+        } catch {
+            Write-Host "Warning: couldn't flush HKLM\$hiveName to disk: $_"
+        }
+    }
+}
+
+function Remove-RepairTask {
+    if (Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false
+    }
+    if (Test-Path -LiteralPath $RepairDir) { Remove-Item -LiteralPath $RepairDir -Recurse -Force -ErrorAction SilentlyContinue }
+    $usuDir = Split-Path $RepairDir
+    if ((Test-Path -LiteralPath $usuDir) -and -not (Get-ChildItem -LiteralPath $usuDir -Force)) { Remove-Item -LiteralPath $usuDir }
+}
+
+function Register-RepairTask {
+    New-Item -ItemType Directory -Path $RepairDir -Force | Out-Null
+    Copy-Item -LiteralPath $PSCommandPath -Destination $RepairScript -Force
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $action = New-ScheduledTaskAction -Execute $powershell `
+        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$RepairScript`" -Repair"
+    $triggers = @(
+        New-ScheduledTaskTrigger -AtStartup
+        New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\$UserName"
+        New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 1)
+    )
+    $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Action $action -Trigger $triggers `
+        -Principal $principal -Settings $settings -Force `
+        -Description 'Turns ArcCheckin''s automatic sign-in back on if Windows setup turned it off. Removes itself once ArcCheckin has signed in.' | Out-Null
+}
+
+if ($Repair) {
+    $repairLog = Join-Path $LogDir "$AppLogName-Repair.log"
+    # One line per action, not per run: the task runs every 5 minutes for a day.
+    function Write-RepairLog([string]$Message) { Add-Content -Path $repairLog -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Message" }
+    try {
+        if (-not (Get-LocalUser -Name $UserName -ErrorAction SilentlyContinue) -or -not (Test-Path $StateKey)) {
+            Write-RepairLog "$UserName or the app's registry key is gone (uninstalled?): removing the repair task."
+            Remove-RepairTask
+            exit 0
+        }
+        $signedIn = @([ArcSessions]::UserNames())
+        if (Test-AutoSignIn) {
+            if ($signedIn -contains $UserName) {
+                Write-RepairLog "$UserName is signed in and automatic sign-in is set: done, removing the repair task."
+                Remove-RepairTask
+            }
+            exit 0
+        }
+        # Windows setup is still running; it turns automatic sign-in off when it ends.
+        if ($signedIn -contains $SetupUserName) { exit 0 }
+
+        Write-RepairLog "Automatic sign-in for $UserName was off (Windows setup turns it off when it finishes). Setting it up again."
+        Set-AccountAndAutoSignIn 6>$null | Out-Null
+        Save-Registry 6>$null
+        Write-RepairLog "Automatic sign-in is on again, with a new password in the LSA secret."
+
+        $people = @($signedIn | Where-Object { $_ -ne 'WsiAccount' })  # Windows' own web sign-in account isn't a person
+        if ($people.Count -gt 0) {
+            Write-RepairLog "Not restarting: signed in: $($people -join ', '). $UserName signs in at the next restart."
+            exit 0
+        }
+        $restarts = [int](Get-ItemProperty -Path $StateKey -Name RepairRestarts -ErrorAction SilentlyContinue).RepairRestarts
+        if ($restarts -ge $MaxRepairRestarts) {
+            Write-RepairLog "Not restarting: this task already restarted the PC $restarts times. $UserName signs in at the next restart."
+            exit 0
+        }
+        Set-ItemProperty -Path $StateKey -Name RepairRestarts -Value ($restarts + 1) -Type DWord
+        Save-Registry 6>$null
+        Write-RepairLog "Nobody is signed in: restarting in 30 seconds so $UserName signs in."
+        & shutdown.exe /r /t 30 /d p:4:1 /c 'ARC Check-in Account: restarting so ArcCheckin signs in automatically.'
+        exit 0
+    } catch {
+        Write-RepairLog "Error: $_"
+        exit 1
+    }
+}
+
+Start-Transcript -Path (Join-Path $LogDir "$AppLogName-Install.log") -Append | Out-Null
+$exitCode = 0
+try {
+    # 1 and 2. The account, with a new random password, and automatic sign-in.
+    $sid = Set-AccountAndAutoSignIn
 
     # 3. Trust InnoSoft's signing certificate for ClickOnce.
     $cert = New-Object Security.Cryptography.X509Certificates.X509Certificate2($CertFile)
@@ -260,18 +412,14 @@ try {
 
     New-Item -Path $StateKey -Force | Out-Null
     Set-ItemProperty -Path $StateKey -Name Version -Value $Version
+    Set-ItemProperty -Path $StateKey -Name RepairRestarts -Value 0 -Type DWord
 
-    # Write the registry to disk now. Windows flushes it lazily: in testing, a power cut seconds
-    # after the install kept the new password (SAM) but lost the auto sign-in settings and the
-    # certificate (SOFTWARE), and the PC stopped at the sign-in screen.
-    foreach ($hiveName in 'SOFTWARE', 'SECURITY', 'SAM') {
-        try {
-            $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($hiveName)
-            if ($key) { $key.Flush(); $key.Close() }
-        } catch {
-            Write-Output "Warning: couldn't flush HKLM\$hiveName to disk: $_"
-        }
-    }
+    # 5. The repair task: Windows setup turns automatic sign-in off when it finishes, which
+    #    undoes step 2 when this runs during Autopilot.
+    Register-RepairTask
+    Write-Output "Registered the task '$TaskPath$TaskName': it turns automatic sign-in back on if Windows setup turns it off, and removes itself once $UserName has signed in."
+
+    Save-Registry
     Write-Output "Install complete. Restart to put it into effect."
 } catch {
     Write-Error $_ -ErrorAction Continue

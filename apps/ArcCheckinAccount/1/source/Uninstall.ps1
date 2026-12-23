@@ -1,9 +1,10 @@
 <#
 .SYNOPSIS
-    Intune Win32 uninstall script for ARC Check-in Account 1.0.0.
+    Intune Win32 uninstall script for ARC Check-in Account 1.0.1.
 
 .DESCRIPTION
-    Runs as SYSTEM. Turns automatic sign-in off and deletes the stored password, signs
+    Runs as SYSTEM. Removes the repair task first (it would turn automatic sign-in back on),
+    turns automatic sign-in off and deletes the stored password, signs
     ArcCheckin out if it's signed in, deletes its profile (with its copy of Fusion and its Run
     entry) and the account, and removes InnoSoft's certificate from Trusted Publishers.
     The PC is left at the sign-in screen.
@@ -27,6 +28,9 @@ $UserName = 'ArcCheckin'
 $CertThumbprint = 'CA37E578BA36E0DFEDC0018FA76986431803E141'
 $StateKey = 'HKLM:\SOFTWARE\USU\ARC Check-in Account'
 $Winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+$RepairDir = Join-Path $env:ProgramFiles 'USU\ARC Check-in Account'
+$TaskPath = '\USU\'
+$TaskName = 'ARC Check-in Account - repair auto sign-in'
 
 Add-Type -TypeDefinition @'
 using System;
@@ -61,7 +65,20 @@ try {
     $user = Get-LocalUser -Name $UserName -ErrorAction SilentlyContinue
     $sid = if ($user) { $user.SID.Value } else { $null }
 
-    # Automatic sign-in off first, so ArcCheckin doesn't sign straight back in.
+    # The repair task first: it would turn automatic sign-in back on.
+    if (Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false
+        Write-Output "Removed the task '$TaskPath$TaskName'."
+    }
+    if (Test-Path -LiteralPath $RepairDir) {
+        Remove-Item -LiteralPath $RepairDir -Recurse -Force
+        Write-Output "Removed $RepairDir."
+    }
+    $usuDir = Split-Path $RepairDir
+    if ((Test-Path -LiteralPath $usuDir) -and -not (Get-ChildItem -LiteralPath $usuDir -Force)) { Remove-Item -LiteralPath $usuDir }
+
+    # Automatic sign-in off next, so ArcCheckin doesn't sign straight back in.
     if ((Get-ItemProperty -Path $Winlogon -Name DefaultUserName -ErrorAction SilentlyContinue).DefaultUserName -eq $UserName) {
         Set-ItemProperty -Path $Winlogon -Name AutoAdminLogon -Value '0'
         Remove-ItemProperty -Path $Winlogon -Name DefaultPassword -ErrorAction SilentlyContinue
