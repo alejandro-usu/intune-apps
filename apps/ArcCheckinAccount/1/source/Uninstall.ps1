@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Intune Win32 uninstall script for ARC Check-in Account 1.0.1.
+    Intune Win32 uninstall script for ARC Check-in Account 1.0.2.
 
 .DESCRIPTION
     Runs as SYSTEM. Removes the repair task first (it would turn automatic sign-in back on),
