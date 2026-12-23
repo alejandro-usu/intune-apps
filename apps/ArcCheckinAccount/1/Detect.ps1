@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-    Intune custom detection script for ARC Check-in Account 1.0.1.
+    Intune custom detection script for ARC Check-in Account 1.0.2.
 
 .DESCRIPTION
     Intune treats the app as installed when this script writes to stdout and exits 0.
     Installed means all of these:
-      - HKLM\SOFTWARE\USU\ARC Check-in Account, Version = 1.0.1
+      - HKLM\SOFTWARE\USU\ARC Check-in Account, Version = 1.0.2
       - the local account ArcCheckin exists and is enabled
       - automatic sign-in is on for <this PC's name>\ArcCheckin, with the password in the LSA
         secret DefaultPassword and no plain-text DefaultPassword in the registry
@@ -22,7 +22,7 @@ $CertThumbprint = 'CA37E578BA36E0DFEDC0018FA76986431803E141'
 $Winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
 
 try {
-    if ((Get-ItemProperty -Path 'HKLM:\SOFTWARE\USU\ARC Check-in Account' -Name Version -ErrorAction Stop).Version -ne '1.0.1') { exit 1 }
+    if ((Get-ItemProperty -Path 'HKLM:\SOFTWARE\USU\ARC Check-in Account' -Name Version -ErrorAction Stop).Version -ne '1.0.2') { exit 1 }
 
     $user = Get-LocalUser -Name $UserName -ErrorAction Stop
     if (-not $user.Enabled) { exit 1 }
@@ -65,7 +65,7 @@ public static class ArcLsaSecretCheck {
 
     if (-not (Test-Path "Cert:\LocalMachine\TrustedPublisher\$CertThumbprint")) { exit 1 }
 
-    Write-Output 'ARC Check-in Account 1.0.1 detected'
+    Write-Output 'ARC Check-in Account 1.0.2 detected'
     exit 0
 } catch {
     exit 1

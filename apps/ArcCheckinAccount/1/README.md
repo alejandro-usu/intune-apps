@@ -1,4 +1,4 @@
-# ARC Check-in Account 1.0.1 (Intune Win32 app)
+# ARC Check-in Account 1.0.2 (Intune Win32 app)
 
 Sets up a check-in PC at the Aggie Recreation Center (ARC) to sign in automatically as a local
 account, **ArcCheckin**, and open Innosoft Fusion. Fusion is ARC's member and equipment
@@ -53,15 +53,56 @@ When setup exits, it removes `AutoAdminLogon` and `DefaultUserName` and empties 
 `DefaultPassword`, whoever set them. So anything that sets up automatic sign-in during the ESP,
 whether an app or a script, is undone.
 
-1.0.1 adds a **repair task** (see [What the install does](#what-the-install-does), step 5). After
-setup clears automatic sign-in, the task sets it up again within 5 minutes and restarts the PC
-once. ArcCheckin then signs in. The task removes itself once ArcCheckin has signed in.
+1.0.1 added a **repair task** (see [What the install does](#what-the-install-does), step 5). After
+setup cleared automatic sign-in, the task set it up again within 5 minutes and restarted the PC.
+ArcCheckin then signed in. The task removed itself as soon as ArcCheckin had signed in, which
+turned out to be too early: see [Why version 1.0.2](#why-version-102).
 
-**Updating from 1.0.0:** upload the new `Install.intunewin` to the existing Intune app (don't make
-a new app or supersede), and replace its detection script with this `Detect.ps1`. Detection now
-looks for version 1.0.1, so **every device reinstalls the app** at its next check-in. A reinstall
-gives ArcCheckin a new password and doesn't sign anyone out, restart, or download Fusion again.
-On a PC where ArcCheckin is signed in, the task removes itself at its first run, a minute later.
+## Why version 1.0.2
+
+On the test check-in PC, wiped and rebuilt again on 2026-12-23 with 1.0.1, the ESP passed but
+the PC stopped at the sign-in screen and stayed there. Its Security log, System log and
+`setupact.log` show the order (local time):
+
+```
+11:27:31  ARC Check-in Account 1.0.1 installs during the ESP
+11:27:53  CloudExperienceHostBroker.exe restarts the PC ("Operating System: Reconfiguration (Unplanned)")
+11:28:38  ArcCheckin signs in automatically: the install had replaced setup's own automatic
+          sign-in, so Windows setup carries on in ArcCheckin's session
+11:28:42  The repair task finds ArcCheckin signed in with automatic sign-in set, and removes itself
+11:29:31  UserOOBEController::Exit(): "Clearing Auto-logon values per request"
+11:29:32  ArcCheckin is signed out
+```
+
+The restart came from Windows setup, not the app: Intune had finished all the ESP's apps a
+second earlier, with no restart asked for. So ArcCheckin having signed in doesn't mean setup is
+done. And once setup had signed ArcCheckin out, nothing signed it in again: Winlogon signs in
+automatically only at startup, not after a sign-out (tested on the VM). Intune's next reinstall
+wouldn't have helped either. It turns automatic sign-in back on, but the 1.0.1 task restarted
+only after a repair of its own, so the PC would have waited at the sign-in screen until someone
+restarted it.
+
+1.0.2 changes the repair task:
+- It doesn't remove itself when ArcCheckin signs in. It runs at startup and every 5 minutes for
+  24 hours after the install, then removes itself.
+- It restarts the PC when nobody is signed in and ArcCheckin hasn't signed in since automatic
+  sign-in was last set up, whether by a repair or by the install. That also covers Intune
+  reinstalling the app while the PC waits at the sign-in screen.
+- It does nothing in the first 5 minutes after startup, while Winlogon signs someone in.
+
+A PC that sits more than 24 hours between the install and the end of Windows setup (Autopilot
+pre-provisioning, for example) isn't covered: the task is gone by then.
+
+**Updating from 1.0.0 or 1.0.1:** upload the new `Install.intunewin` to the existing Intune app
+(don't make a new app or supersede), set its version to 1.0.2, and replace its detection script
+with this `Detect.ps1`. **Wait until Intune has finished processing the upload** before wiping or
+syncing a test PC. The new detection script applies at once, so a PC that still gets the old
+package installs it and then fails detection (`0x87D1041C`), as the test check-in PC did.
+
+Detection now looks for version 1.0.2, so **every device reinstalls the app** at its next
+check-in. A reinstall gives ArcCheckin a new password and doesn't sign anyone out or download
+Fusion again. Where someone is signed in, it doesn't restart the PC either. A PC waiting at the
+sign-in screen restarts within about 5 minutes, so ArcCheckin signs in.
 
 ## Build the package
 
@@ -80,7 +121,7 @@ check sign-in, Fusion or Autopilot; see [Tested](#tested).
 |---|---|
 | App type | Windows app (Win32) |
 | Package file | `Install.intunewin` |
-| Name | ARC Check-in Account 1.0.1 |
+| Name | ARC Check-in Account 1.0.2 |
 | Publisher | Utah State University |
 | Install command | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1` |
 | Uninstall command | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Uninstall.ps1` |
@@ -108,7 +149,7 @@ Logs: `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\ArcCheckinAccount
 ### Detection
 
 `Detect.ps1` runs as SYSTEM. It reports installed only when all of these hold:
-- `HKLM\SOFTWARE\USU\ARC Check-in Account` has `Version` = `1.0.1`.
+- `HKLM\SOFTWARE\USU\ARC Check-in Account` has `Version` = `1.0.2`.
 - The local account `ArcCheckin` exists and is enabled.
 - In `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon`:
   - `AutoAdminLogon` = `1`
@@ -165,30 +206,37 @@ itself once its job is done.
    - It removes a `Fusion*.appref-ms` shortcut from ArcCheckin's Startup folder, if one was put
      there by hand, so Fusion doesn't open twice.
 5. **Repair task** `\USU\ARC Check-in Account - repair auto sign-in`, for Windows setup
-   undoing step 2 (see [Why version 1.0.1](#why-version-101)):
+   undoing step 2 (see [Why version 1.0.1](#why-version-101) and
+   [Why version 1.0.2](#why-version-102)):
    - It runs `Install.ps1 -Repair` as SYSTEM, from a copy in
      `C:\Program Files\USU\ARC Check-in Account` (only admins can change it there).
-   - It runs at startup, when ArcCheckin signs in, and every 5 minutes for a day after the install.
+   - It runs at startup and every 5 minutes for 24 hours after the install. Its first run after
+     the 24 hours deletes the task and the folder, and changes nothing else.
    - Each time:
-     - **ArcCheckin is signed in and auto sign-in is set:** done. It deletes the task and the
-       folder.
-     - **Auto sign-in is set:** nothing to do yet.
+     - **In the first 5 minutes after startup:** nothing. Winlogon signs someone in during that
+       time, and a change or a restart could cut into it.
      - **`defaultuser0` is signed in:** Windows setup is still running and will turn auto sign-in
        off when it ends, so it waits.
-     - **Otherwise** it does steps 1 and 2 again (new password). If nobody is signed in, it
-       restarts the PC 30 seconds later so ArcCheckin signs in. If someone is (IT, for example),
-       it doesn't restart, and the next restart signs ArcCheckin in.
+     - **Auto sign-in is off:** it does steps 1 and 2 again (new password).
+     - **Nobody is signed in, and ArcCheckin hasn't signed in since auto sign-in was last set
+       up** (by the install or by a repair): it restarts the PC 30 seconds later, so ArcCheckin
+       signs in. Windows signs in automatically only at startup, not after a sign-out.
+     - **Someone else is signed in** (IT, for example): no restart. The next restart signs
+       ArcCheckin in.
    - It restarts the PC at most twice per install (`RepairRestarts` in the app's registry key),
      so a cause that keeps turning auto sign-in off can't make it restart over and over.
-   - It writes a line to `ArcCheckinAccount-Repair.log` for each thing it does.
-6. Writes `Version` = `1.0.1` to `HKLM\SOFTWARE\USU\ARC Check-in Account`, then flushes the
-   registry to disk.
+   - It writes a line to `ArcCheckinAccount-Repair.log` for each thing it does. A run that
+     changes nothing writes nothing.
+6. Writes `Version` = `1.0.2`, and the times of the install and of setting up auto sign-in
+   (`InstalledAt` and `AutoSignInSetAt`, in UTC), to `HKLM\SOFTWARE\USU\ARC Check-in Account`.
+   Then it flushes the registry to disk.
    - Without the flush, a power cut seconds after an install (tested with a VM reset) kept
      the new password but lost the auto sign-in settings, so the PC stopped at the sign-in screen.
 
-The install itself doesn't restart the PC or sign anyone out. On a running PC, the change takes
-effect at the next restart, which Intune leaves to the PC's normal schedule. On a PC being set
-up by Autopilot, the repair task restarts it once, a few minutes after Windows setup finishes.
+The install itself doesn't restart the PC or sign anyone out. Where someone is signed in, the
+change takes effect at the next restart, which Intune leaves to the PC's normal schedule. A PC at
+the sign-in screen (after Autopilot, or after an Intune reinstall while ArcCheckin was signed
+out) is restarted by the repair task a few minutes later.
 
 **Why a Run entry and not a scheduled task:** `rundll32 dfshim.dll,ShOpenVerbApplication`
 started by Task Scheduler (at sign-in, or by hand, as ArcCheckin in its own session) exits at
@@ -209,12 +257,17 @@ same command run from the Run dialog, the Startup folder or a Run entry works.
   it. Win+L does nothing. Ctrl+Alt+Del offers only Task Manager (plus **Switch user** if Shared
   PC mode is off, see below). Start and Win+X offer only Shut down and Restart.
 - **If ArcCheckin gets signed out anyway** (from Task Manager, for example), the PC stops at the
-  sign-in screen. Use the power button there to restart, and ArcCheckin signs in again.
+  sign-in screen: Windows signs in automatically only at startup (tested). Use the power button
+  there to restart, and ArcCheckin signs in again.
 
 ### Signing in as someone else (IT)
 
 Hold **Shift** while Windows starts, until the sign-in screen shows. Windows then skips the
 automatic sign-in once, and the next restart signs ArcCheckin in again. Tested on the VM.
+
+In the first 24 hours after an install, if ArcCheckin hasn't signed in since the install, the
+repair task restarts a PC that waits at the sign-in screen for 5 to 10 minutes. Sign in before
+then. Once ArcCheckin has signed in, the sign-in screen can wait as long as needed.
 
 Remote tools that don't need the console (Intune, or SSH where it's set up) work as usual.
 
@@ -300,10 +353,24 @@ check-in PC.
 | A local `defaultuser0` signed in (as during Windows setup), install, then the clearing | The task did nothing while defaultuser0 was signed in. After it signed out, the task repaired auto sign-in and restarted; ArcCheckin signed in; task removed |
 | Uninstall with the task still registered | Exit code 0; task and folder removed first, then everything else; not detected |
 
-**The test check-in PC.** A Dell OptiPlex on Windows 11 Enterprise 25H2, Entra joined and Intune managed,
-2026-12-22. It had university policies, Shared PC mode, and ArcCheckin set up by hand with
+Version 1.0.2, 2026-12-23, starting from the VM with 1.0.1 installed and Fusion downloaded:
+
+| Test | Result |
+|---|---|
+| Install over 1.0.1 while ArcCheckin was signed in | Exit code 0; detected; task registered with only the startup trigger and the 5-minute one (for 24 hours 10 minutes). Its runs found nothing to do, logged nothing and didn't restart, and the task stayed. |
+| ArcCheckin signed out with auto sign-in on | **Windows didn't sign it in again:** still at the sign-in screen 14 minutes later. The task's runs (scheduled, and one started by hand) didn't restart, because ArcCheckin had signed in since auto sign-in was set up. That's also the case of IT at the sign-in screen. |
+| Reinstall with nobody signed in | The task's first run, a minute later, restarted the VM ("ArcCheckin hasn't signed in since automatic sign-in was set up"); ArcCheckin signed in and Fusion opened. The task stayed. |
+| Windows setup's clearing, then ArcCheckin signed out (what happened on the test check-in PC) | The first run more than 5 minutes after the last startup set auto sign-in up again and restarted; ArcCheckin signed in. (The run before it, 4 minutes after startup, did nothing.) |
+| Windows setup's clearing, then a restart | Nobody signed in. The runs in the first 5 minutes after startup did nothing; the next one set auto sign-in up again and restarted; ArcCheckin signed in. |
+| The clearing and a sign-out with `RepairRestarts` = 2 | Repaired; didn't restart ("already restarted the PC 2 times") |
+| Auto sign-in pointed at a local `defaultuser0` with a plain-text password, as Windows setup does, then a restart | defaultuser0 signed in, and the task's runs did nothing while it was. After it signed out, the next run set auto sign-in up again (removing the plain-text password) and restarted; ArcCheckin signed in. |
+| `InstalledAt` set to 25 hours ago, in the first 5 minutes after startup and later | Both runs removed the task and its folder and changed nothing else; still detected |
+| Uninstall with the task registered | Exit code 0; task and folder removed first, then everything else; not detected |
+
+**The test check-in PC.** A Dell OptiPlex on Windows 11 Enterprise 25H2, Entra joined and Intune managed.
+On 2026-12-22 it had university policies, Shared PC mode, and ArcCheckin set up by hand with
 Fusion in its Startup folder. Version 1.0.0's install ran over SSH as SYSTEM from 32-bit
-`cmd.exe`, while ArcCheckin was signed in.
+`cmd.exe`, while ArcCheckin was signed in. Then Intune wiped and rebuilt it, three times.
 
 | Test | Result |
 |---|---|
@@ -311,13 +378,16 @@ Fusion in its Startup folder. Version 1.0.0's install ran over SSH as SYSTEM fro
 | Restart | ArcCheckin signed in; Fusion open 49 seconds after boot, from its existing copy (no download); still detected, with no `DefaultPassword` written back |
 | Win+L, Ctrl+Alt+Del | Didn't lock; Ctrl+Alt+Del showed only Task Manager |
 | Intune wipe and Autopilot rebuild (1.0.0 from Intune, during the ESP) | **Failed:** installed at the ESP, then Windows setup turned auto sign-in off when it finished (see [Why version 1.0.1](#why-version-101)). Fixed in 1.0.1. |
+| Intune wipe and Autopilot rebuild, 1.0.1, 2026-12-23, uploaded while Intune was still processing it | The ESP failed with `0x87D1041C`: the PC got 1.0.0's package with 1.0.1's detection script. Once the upload had finished and the Intune agent's retry timer was cleared, 1.0.1 installed. Past the ESP (Continue anyway), the task set auto sign-in up again after Windows setup and restarted the PC; ArcCheckin signed in and Fusion opened. |
+| Intune wipe and Autopilot rebuild, 1.0.1, 2026-12-23 | **Failed:** the ESP passed, but Windows setup restarted the PC after the install, carried on in ArcCheckin's session, then turned auto sign-in off and signed ArcCheckin out. The task had already removed itself, so the PC stayed at the sign-in screen (see [Why version 1.0.2](#why-version-102)). Fixed in 1.0.2. |
 
 ## Pilot test
 
 Still to check through Intune on one ARC PC. Tested on <device>, <date>:
-- [ ] Wipe it and let Autopilot rebuild it: a few minutes after the ESP, it restarts once on
-  its own, ArcCheckin signs in, and Fusion downloads and opens with no security prompt.
-  `ArcCheckinAccount-Repair.log` shows the repair and the restart, and the task is gone.
+- [ ] Wipe it and let Autopilot rebuild it: a few minutes after Windows setup finishes, it
+  restarts on its own, ArcCheckin signs in, and Fusion downloads and opens with no security
+  prompt. `ArcCheckinAccount-Repair.log` shows the repair and the restart. The task removes
+  itself 24 hours after the install.
 - [ ] Install from Intune succeeds, and the transcript's `Host Application` is the `Sysnative` PowerShell
 - [ ] Detection reports installed afterwards
 - [ ] After the next restart, ArcCheckin signs in and Fusion opens with no security prompt
@@ -332,7 +402,7 @@ Still to check through Intune on one ARC PC. Tested on <device>, <date>:
 | Symptom | Check |
 |---|---|
 | The PC stops at the sign-in screen after a restart | Someone held Shift, or auto sign-in was changed: `reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon"` should show `AutoAdminLogon` 1 and `DefaultUserName` ArcCheckin, and no `AutoLogonCount`. Detection then says not installed, and Intune reinstalls it at its next check. Or sync the device in Company Portal and restart. |
-| A new PC stays at the sign-in screen after Autopilot | Check `ArcCheckinAccount-Repair.log` and whether the task `\USU\ARC Check-in Account - repair auto sign-in` exists. "Not restarting: signed in" means someone signed in before the repair; restart the PC. |
+| A new PC stays at the sign-in screen after Autopilot | Check `ArcCheckinAccount-Repair.log` and whether the task `\USU\ARC Check-in Account - repair auto sign-in` exists (it removes itself 24 hours after the install). "Not restarting: signed in" means someone was signed in at the repair. "Already restarted the PC 2 times" means something keeps turning auto sign-in off. Restart the PC. |
 | ArcCheckin signs in but Fusion doesn't open | `reg query "HKU\<ArcCheckin's SID>\Software\Microsoft\Windows\CurrentVersion\Run"` while it's signed in should show `Innosoft Fusion`. Run the same command from Win+R to see ClickOnce's error. Check that utahclick.innosoftfusion.com is reachable. |
 | ClickOnce asks "Application Install - Security Warning" | InnoSoft signs Fusion with a certificate other than the one in Trusted Publishers. See [When InnoSoft renews its certificate](#when-innosoft-renews-its-certificate). Clicking **Install** is safe if the publisher is InnoSoft Canada Inc. |
 | Install fails | `ArcCheckinAccount-Install.log` names the step. |

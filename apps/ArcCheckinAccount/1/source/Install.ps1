@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Intune Win32 install script for ARC Check-in Account 1.0.1.
+    Intune Win32 install script for ARC Check-in Account 1.0.2.
 
 .DESCRIPTION
     Runs as SYSTEM. Sets up a check-in PC for Innosoft Fusion, whose client is a per-user
@@ -17,7 +17,7 @@
            launcher exits without doing anything.)
          - policies that remove Lock and Sign out for ArcCheckin: nobody knows its password, so
            once locked or signed out it only comes back with a restart.
-      5. Leaves a repair task (see -Repair) until ArcCheckin has signed in.
+      5. Leaves a repair task (see -Repair) for 24 hours.
     A restart puts it into effect.
 
     Running it again (Intune reinstall) gives ArcCheckin a new password and keeps its profile,
@@ -27,13 +27,18 @@
     C:\Program Files\USU\ARC Check-in Account. When Windows setup (OOBE) finishes, it turns
     automatic sign-in off and empties the stored password, whoever set them. So when Intune
     installs this app during Autopilot's Enrollment Status Page, setup undoes step 2 a few
-    minutes later. The task runs at startup, every 5 minutes for a day, and when ArcCheckin
-    signs in. Each time:
-      - ArcCheckin signed in with automatic sign-in still set: done, the task removes itself.
-      - Automatic sign-in still set: nothing to do yet.
-      - Windows setup still running (a defaultuser0 session): wait for it to finish.
-      - Otherwise it sets steps 1 and 2 up again, and restarts the PC if nobody is signed in,
-        at most twice.
+    minutes later. Setup can also restart the PC first, and then sign ArcCheckin in for its
+    last minute, so ArcCheckin having signed in doesn't mean setup is done. The task therefore
+    runs every 5 minutes for 24 hours after the install, and at startup. Each time:
+      - In the first 5 minutes after the PC starts: nothing yet. Winlogon signs someone in
+        (ArcCheckin, or setup's defaultuser0) in that time.
+      - Windows setup running (a defaultuser0 session): wait for it to finish.
+      - Automatic sign-in turned off: set steps 1 and 2 up again.
+      - Nobody signed in, and ArcCheckin hasn't signed in since automatic sign-in was last set
+        up (by this repair, or by an install at the sign-in screen): restart the PC so
+        ArcCheckin signs in, at most twice per install. Winlogon signs in automatically only
+        at startup, not after a sign-out.
+      - After the 24 hours: the task removes itself.
 
     Logs: C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\ArcCheckinAccount-Install.log
           C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\ArcCheckinAccount-Repair.log
@@ -51,7 +56,7 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
 }
 
 $AppLogName = 'ArcCheckinAccount'
-$Version = '1.0.1'
+$Version = '1.0.2'
 $LogDir = Join-Path $env:ProgramData 'Microsoft\IntuneManagementExtension\Logs'
 New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 
@@ -73,6 +78,9 @@ $TaskPath = '\USU\'
 $TaskName = 'ARC Check-in Account - repair auto sign-in'
 $MaxRepairRestarts = 2
 $SetupUserName = 'defaultuser0'  # the account Windows setup (OOBE) runs as
+$RepairWindow = New-TimeSpan -Hours 24   # how long the repair task keeps checking after an install
+$BootSettle = New-TimeSpan -Minutes 5    # after startup, Winlogon signs someone in first
+$TimeFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'" # InstalledAt, in UTC: setup can change the time zone
 
 # LSA private data ("secrets"): the same store Winlogon reads DefaultPassword from.
 Add-Type -TypeDefinition @'
@@ -275,17 +283,31 @@ function Register-RepairTask {
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $action = New-ScheduledTaskAction -Execute $powershell `
         -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$RepairScript`" -Repair"
+    # Every 5 minutes for a little over the repair window, so a run after the window removes the
+    # task. At startup too, in case the PC was off when the window ended.
     $triggers = @(
         New-ScheduledTaskTrigger -AtStartup
-        New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\$UserName"
-        New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 1)
+        New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration ($RepairWindow + (New-TimeSpan -Minutes 10))
     )
     $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
         -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Action $action -Trigger $triggers `
         -Principal $principal -Settings $settings -Force `
-        -Description 'Turns ArcCheckin''s automatic sign-in back on if Windows setup turned it off. Removes itself once ArcCheckin has signed in.' | Out-Null
+        -Description 'Turns ArcCheckin''s automatic sign-in back on if Windows setup turned it off, and restarts into it when nobody is signed in. Removes itself 24 hours after the install.' | Out-Null
+}
+
+# Times in the app's registry key, in UTC: InstalledAt (the last install) and AutoSignInSetAt
+# (the last time the install or the repair task set up automatic sign-in).
+function Set-StateTime([string]$Name) {
+    Set-ItemProperty -Path $StateKey -Name $Name -Value ([datetime]::UtcNow.ToString($TimeFormat, [Globalization.CultureInfo]::InvariantCulture))
+}
+function Get-StateTime([string]$Name) {
+    $value = (Get-ItemProperty -Path $StateKey -Name $Name -ErrorAction SilentlyContinue).$Name
+    $parsed = [datetime]::MinValue
+    $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+    if ($value -and [datetime]::TryParseExact($value, $TimeFormat, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$parsed)) { return $parsed }
+    return $null  # missing or unreadable
 }
 
 if ($Repair) {
@@ -298,36 +320,63 @@ if ($Repair) {
             Remove-RepairTask
             exit 0
         }
-        $signedIn = @([ArcSessions]::UserNames())
-        if (Test-AutoSignIn) {
-            if ($signedIn -contains $UserName) {
-                Write-RepairLog "$UserName is signed in and automatic sign-in is set: done, removing the repair task."
+        # Not removed as soon as ArcCheckin signs in: during Autopilot, Windows setup can restart
+        # the PC after the install, sign ArcCheckin in for its last minute, and only then turn
+        # automatic sign-in off. So the task keeps checking for a fixed time instead.
+        $installedAt = Get-StateTime 'InstalledAt'
+        $windowOver = ($null -eq $installedAt) -or ([datetime]::UtcNow -ge $installedAt.Add($RepairWindow))
+
+        # Just started: Winlogon is about to sign someone in (ArcCheckin, or setup's
+        # defaultuser0). Changing anything or restarting now could cut into that.
+        $uptime = (Get-Date) - (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime
+        if ($uptime -lt $BootSettle) {
+            if ($windowOver) {
+                Write-RepairLog "The repair task's $($RepairWindow.TotalHours) hours since the install are over: removing it."
                 Remove-RepairTask
             }
             exit 0
         }
+
+        $signedIn = @([ArcSessions]::UserNames())
         # Windows setup is still running; it turns automatic sign-in off when it ends.
         if ($signedIn -contains $SetupUserName) { exit 0 }
 
-        Write-RepairLog "Automatic sign-in for $UserName was off (Windows setup turns it off when it finishes). Setting it up again."
-        Set-AccountAndAutoSignIn 6>$null | Out-Null
-        Save-Registry 6>$null
-        Write-RepairLog "Automatic sign-in is on again, with a new password in the LSA secret."
+        $repaired = $false
+        if (-not (Test-AutoSignIn)) {
+            Write-RepairLog "Automatic sign-in for $UserName was off (Windows setup turns it off when it finishes). Setting it up again."
+            Set-AccountAndAutoSignIn 6>$null | Out-Null
+            Set-StateTime 'AutoSignInSetAt'
+            Save-Registry 6>$null
+            Write-RepairLog "Automatic sign-in is on again, with a new password in the LSA secret."
+            $repaired = $true
+        }
 
+        # Winlogon signs in automatically only at startup, not after a sign-out (tested). So when
+        # automatic sign-in was set up (by the install or a repair) and ArcCheckin hasn't signed
+        # in since, a PC at the sign-in screen needs a restart. That covers a repair after
+        # Windows setup, and Intune reinstalling the app while the PC waits at the sign-in screen.
         $people = @($signedIn | Where-Object { $_ -ne 'WsiAccount' })  # Windows' own web sign-in account isn't a person
+        $setAt = Get-StateTime 'AutoSignInSetAt'
+        $lastLogon = (Get-LocalUser -Name $UserName).LastLogon
+        $notSignedInSince = ($null -ne $setAt) -and ($null -eq $lastLogon -or $lastLogon.ToUniversalTime() -lt $setAt)
         if ($people.Count -gt 0) {
-            Write-RepairLog "Not restarting: signed in: $($people -join ', '). $UserName signs in at the next restart."
-            exit 0
+            if ($repaired) { Write-RepairLog "Not restarting: signed in: $($people -join ', '). $UserName signs in at the next restart." }
+        } elseif ($notSignedInSince) {
+            $restarts = [int](Get-ItemProperty -Path $StateKey -Name RepairRestarts -ErrorAction SilentlyContinue).RepairRestarts
+            if ($restarts -ge $MaxRepairRestarts) {
+                if ($repaired) { Write-RepairLog "Not restarting: this task already restarted the PC $restarts times. $UserName signs in at the next restart." }
+            } else {
+                Set-ItemProperty -Path $StateKey -Name RepairRestarts -Value ($restarts + 1) -Type DWord
+                Save-Registry 6>$null
+                Write-RepairLog "Nobody is signed in, and $UserName hasn't signed in since automatic sign-in was set up ($($setAt.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss'))): restarting in 30 seconds so $UserName signs in."
+                & shutdown.exe /r /t 30 /d p:4:1 /c 'ARC Check-in Account: restarting so ArcCheckin signs in automatically.'
+            }
         }
-        $restarts = [int](Get-ItemProperty -Path $StateKey -Name RepairRestarts -ErrorAction SilentlyContinue).RepairRestarts
-        if ($restarts -ge $MaxRepairRestarts) {
-            Write-RepairLog "Not restarting: this task already restarted the PC $restarts times. $UserName signs in at the next restart."
-            exit 0
+
+        if ($windowOver) {
+            Write-RepairLog "The repair task's $($RepairWindow.TotalHours) hours since the install are over: removing it."
+            Remove-RepairTask
         }
-        Set-ItemProperty -Path $StateKey -Name RepairRestarts -Value ($restarts + 1) -Type DWord
-        Save-Registry 6>$null
-        Write-RepairLog "Nobody is signed in: restarting in 30 seconds so $UserName signs in."
-        & shutdown.exe /r /t 30 /d p:4:1 /c 'ARC Check-in Account: restarting so ArcCheckin signs in automatically.'
         exit 0
     } catch {
         Write-RepairLog "Error: $_"
@@ -413,11 +462,13 @@ try {
     New-Item -Path $StateKey -Force | Out-Null
     Set-ItemProperty -Path $StateKey -Name Version -Value $Version
     Set-ItemProperty -Path $StateKey -Name RepairRestarts -Value 0 -Type DWord
+    Set-StateTime 'InstalledAt'
+    Set-StateTime 'AutoSignInSetAt'
 
     # 5. The repair task: Windows setup turns automatic sign-in off when it finishes, which
     #    undoes step 2 when this runs during Autopilot.
     Register-RepairTask
-    Write-Output "Registered the task '$TaskPath$TaskName': it turns automatic sign-in back on if Windows setup turns it off, and removes itself once $UserName has signed in."
+    Write-Output "Registered the task '$TaskPath$TaskName': for $($RepairWindow.TotalHours) hours it turns automatic sign-in back on if Windows setup turns it off, and restarts the PC when nobody is signed in so $UserName signs in. Then it removes itself."
 
     Save-Registry
     Write-Output "Install complete. Restart to put it into effect."
