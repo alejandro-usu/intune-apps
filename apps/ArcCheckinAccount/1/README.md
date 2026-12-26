@@ -263,7 +263,8 @@ same command run from the Run dialog, the Startup folder or a Run entry works.
 ### Signing in as someone else (IT)
 
 Hold **Shift** while Windows starts, until the sign-in screen shows. Windows then skips the
-automatic sign-in once, and the next restart signs ArcCheckin in again. Tested on the VM.
+automatic sign-in once, and the next restart signs ArcCheckin in again. Don't hold it while
+choosing Restart, which opens the recovery menu instead. Tested on the VM and the test check-in PC.
 
 In the first 24 hours after an install, if ArcCheckin hasn't signed in since the install, the
 repair task restarts a PC that waits at the sign-in screen for 5 to 10 minutes. Sign in before
@@ -380,23 +381,29 @@ Fusion in its Startup folder. Version 1.0.0's install ran over SSH as SYSTEM fro
 | Intune wipe and Autopilot rebuild (1.0.0 from Intune, during the ESP) | **Failed:** installed at the ESP, then Windows setup turned auto sign-in off when it finished (see [Why version 1.0.1](#why-version-101)). Fixed in 1.0.1. |
 | Intune wipe and Autopilot rebuild, 1.0.1, 2026-12-23, uploaded while Intune was still processing it | The ESP failed with `0x87D1041C`: the PC got 1.0.0's package with 1.0.1's detection script. Once the upload had finished and the Intune agent's retry timer was cleared, 1.0.1 installed. Past the ESP (Continue anyway), the task set auto sign-in up again after Windows setup and restarted the PC; ArcCheckin signed in and Fusion opened. |
 | Intune wipe and Autopilot rebuild, 1.0.1, 2026-12-23 | **Failed:** the ESP passed, but Windows setup restarted the PC after the install, carried on in ArcCheckin's session, then turned auto sign-in off and signed ArcCheckin out. The task had already removed itself, so the PC stayed at the sign-in screen (see [Why version 1.0.2](#why-version-102)). Fixed in 1.0.2. |
-| Intune wipe and Autopilot rebuild, 1.0.2, 2026-12-23 (package processed before the wipe) | **Passed, with nobody touching it.** The ESP passed with no error and stopped at the lock screen. About 8 minutes later the PC restarted by itself; ArcCheckin signed in automatically, and Fusion downloaded with no security prompt and showed its sign-in window 3 minutes after the sign-in. Not checked (they need an admin): `ArcCheckinAccount-Repair.log`, and the task removing itself 24 hours later. |
+| Intune wipe and Autopilot rebuild, 1.0.2, 2026-12-23 (package processed before the wipe) | **Passed, with nobody touching it.** The ESP passed with no error and stopped at the lock screen. About 8 minutes later the PC restarted by itself; ArcCheckin signed in automatically, and Fusion downloaded with no security prompt and showed its sign-in window 3 minutes after the sign-in. `ArcCheckinAccount-Repair.log` shows one repair and one restart, then the task removing itself 24 hours after the install. |
+| The next two days, 1.0.2 | Every later detection said installed (8 checks, 2026-12-23 to 2026-12-25), and the app was never reinstalled. After a restart from the Start menu on 2026-12-25, ArcCheckin signed in and Fusion started 46 seconds after boot. Win+L didn't lock, and Ctrl+Alt+Del showed only Task Manager. |
+| Shift held during a restart, 1.0.2, 2026-12-25 | Stopped at the lock screen, and the sign-in screen offered Other user. A restart from its power button signed ArcCheckin in again, and Fusion opened. |
 
 ## Pilot test
 
-Still to check through Intune on one ARC PC. Tested on <device>, <date>:
-- [ ] Wipe it and let Autopilot rebuild it: a few minutes after Windows setup finishes, it
+Version 1.0.2, installed by Intune. Tested on the test check-in PC, 2026-12-23 to 2026-12-25:
+- [x] Wipe it and let Autopilot rebuild it: a few minutes after Windows setup finishes, it
   restarts on its own, ArcCheckin signs in, and Fusion downloads and opens with no security
   prompt. `ArcCheckinAccount-Repair.log` shows the repair and the restart. The task removes
   itself 24 hours after the install.
-- [ ] Install from Intune succeeds, and the transcript's `Host Application` is the `Sysnative` PowerShell
-- [ ] Detection reports installed afterwards
-- [ ] After the next restart, ArcCheckin signs in and Fusion opens with no security prompt
-- [ ] Fusion's hardware (scanner, receipt printer) works as ArcCheckin
-- [ ] Win+L does nothing; Ctrl+Alt+Del has no Lock, Sign out or Change a password
-- [ ] Holding Shift during a restart reaches the sign-in screen, for IT
-- [ ] It still signs in and opens Fusion after a Windows Update restart
-- [ ] Detection still reports installed after a few days (no reinstall loop in the IME log)
+- [x] Install from Intune succeeds, and the transcript's `Host Application` is the `Sysnative` PowerShell
+- [x] Detection reports installed afterwards
+- [x] After the next restart, ArcCheckin signs in and Fusion opens with no security prompt
+- [x] Win+L does nothing; Ctrl+Alt+Del has no Lock, Sign out or Change a password
+- [x] Detection still reports installed after a few days (no reinstall loop in the IME log)
+- [x] Holding Shift during a restart reaches the sign-in screen, for IT; the next restart signs
+  ArcCheckin in again
+
+Still to check:
+- [ ] Fusion's hardware (scanner, receipt printer) works as ArcCheckin, on a PC at the check-in desk
+- [ ] It still signs in and opens Fusion after a Windows Update restart (the December 2026 security
+  update was a hotpatch and installed without one)
 
 ## Troubleshooting
 
