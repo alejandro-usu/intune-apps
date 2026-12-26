@@ -4,7 +4,8 @@
 Give it an app (its path under apps/, whose downloads it fetches and hash-checks as build.py does),
 an installer file, or an https URL (downloaded to .cache/inspect/). For each installer it prints:
   - its type: MSI, MSIX, or for an EXE, the tool that built it (WiX Burn, NSIS, Inno Setup,
-    InstallShield, Advanced Installer, InstallAnywhere or Squirrel), from markers in the file.
+    InstallShield, Advanced Installer, InstallAnywhere, Qt Installer Framework or Squirrel), from
+    markers in the file.
     It only reads the file; it never runs it.
   - its SHA-256, and the product name and version the file carries. Those aren't always the
     release's (Notepad++ 8.9.9.1 calls itself 8.991), so take the version from the vendor.
@@ -42,6 +43,8 @@ PAYLOAD_SCAN = 4 * 1024 * 1024  # how far past the program itself to look for ma
 UNINSTALLER = "<uninstaller from Find-UninstallEntry.ps1>"
 # Squirrel's own markers; any one alone also turns up in apps that merely mention Squirrel.
 SQUIRREL = (b"SquirrelTemp", b"squirrel-install", b"squirrel-updated", b"squirrel-firstrun")
+# Qt Installer Framework's installerbase: both, since apps built with Qt can mention the framework.
+QT_IFW = (b"Qt Installer Framework", b"QInstaller")
 
 
 def pe_sections(data):
@@ -94,6 +97,8 @@ def identify(path, head):
         return "WiX Burn"
     if b"NullsoftInst" in head or b"Nullsoft.NSIS" in head:
         return "NSIS"
+    if all(marker in head for marker in QT_IFW):
+        return "Qt Installer Framework"
     for marker, kind in ((b"Inno Setup", "Inno Setup"), (b"InstallShield", "InstallShield"),
                          (b"Advanced Installer", "Advanced Installer"), (b"InstallAnywhere", "InstallAnywhere")):
         if marker in head:
@@ -168,6 +173,19 @@ def suggestions(kind, file, log, msi=None):
     if kind == "InstallAnywhere":
         return ([("Install command", code(f"{file} -i silent")), ("Uninstall command", from_entry)], [],
                 ["Options such as the install folder go in an installer.properties file (-f <file>)."])
+    if kind == "Qt Installer Framework":
+        return ([("Install command", code(f'{file} --root "C:\\Program Files\\<App>" --accept-licenses '
+                                          '--accept-messages --confirm-command install')),
+                 ("Uninstall command", code('"C:\\Program Files\\<App>\\maintenancetool.exe" --accept-messages '
+                                            '--confirm-command purge'))], [],
+                ["The command (install or purge) is required: with options alone it exits with 1. Don't add "
+                 "--default-answer: it can't be used with --accept-messages.",
+                 "The uninstaller is the maintenance tool in the install folder, maintenancetool.exe unless the "
+                 "vendor renamed it (CHITUBOX's is Uninstall.exe). It deletes its own file a few seconds after "
+                 "it exits.",
+                 "Its uninstall entry's key is a new GUID on every install, so detect it with a Detect.ps1 on "
+                 "the program's file version, not a registry rule. It logs to InstallationLog.txt in the "
+                 "install folder."])
     if kind == "Squirrel":
         return [], [], ["Squirrel installs per user into %LocalAppData% and updates itself, so it doesn't suit "
                         "an Intune app installed as System. Look for the vendor's machine-wide MSI."]

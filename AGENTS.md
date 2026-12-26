@@ -64,6 +64,9 @@ From pilots and failures; [Intune conventions](README.md#intune-conventions) has
   (see [BoxTools/4](apps/BoxTools/4/README.md)). Always fill in **Value name** on registry
   rules. For 64-bit apps, both 32-bit settings are **No**.
 - **Uninstall scripts** confirm the app is gone before removing anything detection checks.
+- **Scripts that run installers** exit with msiexec's 1618 unchanged, so Intune retries. For an
+  installer that leaves a program running, wait with `-PassThru` and `WaitForExit()`:
+  `Start-Process -Wait` also waits for that program.
 - **Windows components** (.NET Framework 4.8, WebView2) get a requirement rule, not a
   dependency.
 - **Never supersede an app another app depends on;** update it in place.
