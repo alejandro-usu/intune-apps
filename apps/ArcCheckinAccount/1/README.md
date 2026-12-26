@@ -382,7 +382,7 @@ Fusion in its Startup folder. Version 1.0.0's install ran over SSH as SYSTEM fro
 | Intune wipe and Autopilot rebuild, 1.0.1, 2026-12-23, uploaded while Intune was still processing it | The ESP failed with `0x87D1041C`: the PC got 1.0.0's package with 1.0.1's detection script. Once the upload had finished and the Intune agent's retry timer was cleared, 1.0.1 installed. Past the ESP (Continue anyway), the task set auto sign-in up again after Windows setup and restarted the PC; ArcCheckin signed in and Fusion opened. |
 | Intune wipe and Autopilot rebuild, 1.0.1, 2026-12-23 | **Failed:** the ESP passed, but Windows setup restarted the PC after the install, carried on in ArcCheckin's session, then turned auto sign-in off and signed ArcCheckin out. The task had already removed itself, so the PC stayed at the sign-in screen (see [Why version 1.0.2](#why-version-102)). Fixed in 1.0.2. |
 | Intune wipe and Autopilot rebuild, 1.0.2, 2026-12-23 (package processed before the wipe) | **Passed, with nobody touching it.** The ESP passed with no error and stopped at the lock screen. About 8 minutes later the PC restarted by itself; ArcCheckin signed in automatically, and Fusion downloaded with no security prompt and showed its sign-in window 3 minutes after the sign-in. `ArcCheckinAccount-Repair.log` shows one repair and one restart, then the task removing itself 24 hours after the install. |
-| The next two days, 1.0.2 | Every later detection said installed (8 checks, 2026-12-23 to 2026-12-25), and the app was never reinstalled. After a restart from the Start menu on 2026-12-25, ArcCheckin signed in and Fusion started 46 seconds after boot. Win+L didn't lock, and Ctrl+Alt+Del showed only Task Manager. |
+| The next two days, 1.0.2 | Every later detection said installed (8 checks, 2026-12-23 to 2026-12-25), and the app was never reinstalled. After **Update and restart** from the Start menu on 2026-12-25, which installed a driver update, ArcCheckin signed in and Fusion started 46 seconds after boot. Win+L didn't lock, and Ctrl+Alt+Del showed only Task Manager. |
 | Shift held during a restart, 1.0.2, 2026-12-25 | Stopped at the lock screen, and the sign-in screen offered Other user. A restart from its power button signed ArcCheckin in again, and Fusion opened. |
 
 ## Pilot test
@@ -399,11 +399,13 @@ Version 1.0.2, installed by Intune. Tested on the test check-in PC, 2026-12-23 t
 - [x] Detection still reports installed after a few days (no reinstall loop in the IME log)
 - [x] Holding Shift during a restart reaches the sign-in screen, for IT; the next restart signs
   ArcCheckin in again
+- [x] It still signs in and opens Fusion after a Windows Update restart. Tested with **Update and
+  restart** and a driver update. A restart Windows starts by itself hasn't been seen yet, but should
+  act the same: auto sign-in runs at every startup, and Windows' own sign-in after update restarts,
+  which locks the screen, is off on that PC (`DisableAutomaticRestartSignOn` = 1).
 
 Still to check:
 - [ ] Fusion's hardware (scanner, receipt printer) works as ArcCheckin, on a PC at the check-in desk
-- [ ] It still signs in and opens Fusion after a Windows Update restart (the December 2026 security
-  update was a hotpatch and installed without one)
 
 ## Troubleshooting
 
