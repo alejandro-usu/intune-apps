@@ -171,7 +171,10 @@ while piloting the apps in this repo.
   `%SystemRoot%\System32\...\powershell.exe` doesn't help: Windows redirects a 32-bit
   process's `System32` to `SysWOW64`. Instead, the scripts check for this and relaunch
   themselves through `C:\Windows\Sysnative\...\powershell.exe`, the 64-bit PowerShell, so
-  Program Files, HKLM and firewall changes land in the right place. Don't put the `Sysnative`
+  Program Files, HKLM and firewall changes land in the right place. Without the relaunch, a
+  script that reads `HKLM:\SOFTWARE\<Vendor>` sees the 32-bit copy of that key: a Kaltura
+  Classroom configuration script found no install there, reported nothing to do and exited 0,
+  so Intune showed a success with the app unconfigured. Don't put the `Sysnative`
   path in the command itself; it only exists for 32-bit callers and would break if the agent
   ever became 64-bit.
 - **To confirm the relaunch,** open the script's transcript in the Intune logs folder. The
@@ -179,6 +182,17 @@ while piloting the apps in this repo.
 - **Installers run directly** (no script) don't involve PowerShell. A 64-bit MSI writes to the
   64-bit registry and Program Files even when a 32-bit process starts it. For an EXE installer,
   confirm where it installed on the pilot device. The Python installer was checked and is fine.
+- **A script that runs msiexec should exit with 1618 when msiexec returns it** (another
+  installation is in progress), not with 1. Intune's default return codes retry 1618 later, but
+  treat 1 as a failure. Windows Installer can still be busy after `msiexec.exe` has exited: on a
+  classroom PC, an uninstall's cleanup ran 19 seconds after the next install had already failed
+  with 1618.
+- **An installer that leaves a program running** never lets `Start-Process -Wait` return,
+  because `-Wait` also waits for every process the installer started. 3DxWare's installer leaves
+  its tray program running, so a script that waits that way sits until Intune's timeout. Instead,
+  start it with `-PassThru`, read `$process.Handle` straight away (otherwise Windows PowerShell
+  can lose the exit code and report it as empty), then call `$process.WaitForExit()` and read
+  `$process.ExitCode`.
 - **Logs** go to `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\`, so Intune's
   "Collect diagnostics" picks them up.
 
@@ -186,9 +200,10 @@ while piloting the apps in this repo.
 
 Most installers are made with one of a few tools, and each tool has its own switches.
 `python3 tools/inspect_installer.py` names the tool from markers in the installer and prints
-these commands for it, with a log in the Intune logs folder. Try them on a test device, since
-vendors can change or add switches. The uninstaller's path comes from the app's uninstall entry:
-run `tools/Find-UninstallEntry.ps1` on the test device.
+these commands for it, with a log in the Intune logs folder. Try them on a test device or in
+[Windows Sandbox](#trying-an-installer-in-windows-sandbox), since vendors can change or add
+switches. The uninstaller's path comes from the app's uninstall entry: run
+`tools/Find-UninstallEntry.ps1` on the test device.
 
 | Installer type | Install | Uninstall | Log |
 |---|---|---|---|
@@ -199,6 +214,7 @@ run `tools/Find-UninstallEntry.ps1` on the test device.
 | InstallShield | `setup.exe /s /v"/qn /norestart"`; an InstallScript project needs a response file instead (record with `/r`, then `/s /f1"<file>.iss"`) | the app's uninstall entry | in `/v"..."`: `/l*v \"<log>\"` |
 | Advanced Installer | `<file>.exe /exenoui /qn /norestart` | the app's uninstall entry | |
 | InstallAnywhere | `<file>.exe -i silent`, with options in `-f <file>.properties` | the app's uninstall entry | |
+| Qt Installer Framework | `<file>.exe --root "<folder>" --accept-licenses --accept-messages --confirm-command install`; the `install` at the end is required, and `--default-answer` can't be used with `--accept-messages` | `"<folder>\<maintenance tool>.exe" --accept-messages --confirm-command purge` (the tool is `maintenancetool.exe` unless the vendor renamed it); it exits a few seconds before its own file is deleted | `InstallationLog.txt` in the install folder |
 | Squirrel (some Electron apps' `Setup.exe`) | per user only, and updates itself: look for the vendor's machine-wide MSI | | |
 
 ### Detection
@@ -220,6 +236,10 @@ run `tools/Find-UninstallEntry.ps1` on the test device.
   script can still run as 64-bit, but then has to look in `${env:ProgramFiles(x86)}`, not the
   64-bit Program Files the template's `Detect.ps1` checks. `tools/Find-UninstallEntry.ps1`
   shows which registry an app registered in.
+- **Check that the uninstall entry's key stays the same before writing a registry rule for it.**
+  Qt Installer Framework apps register under a new GUID on every install: CHITUBOX 1.3.1 got a
+  different key in each test, so a rule with the first key would fail on every other device.
+  Detect those apps with a `Detect.ps1` that checks the program's file version.
 - **"Failed" right after a successful install usually means detection.** Check the installer's
   own log for a success exit code, then
   `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\AppWorkload.log` for what the
@@ -401,6 +421,37 @@ bundle as the artifact. Releases don't expire and anyone can download them. A re
 already exists keeps its `.intunewin`, so publish a changed package under a new version or
 revision. Its `.zip` is rebuilt around that published `.intunewin` on every build on `main`, so
 changes to the settings, detection script or logo still reach the download.
+
+### Trying an installer in Windows Sandbox
+
+Windows Sandbox (**Turn Windows features on or off → Windows Sandbox**) is a throwaway Windows
+that starts clean and is erased when it closes. It's a quick place to find an installer's
+switches before writing an app's README, or to try an app that CI can't build. It has no Intune
+agent, so it shows what an installer does, not what Intune does. Notes from packaging CHITUBOX
+there:
+
+- **Script it with a `.wsb` file:** map a host folder into the Sandbox and give a
+  `<LogonCommand>` that runs a script from it. Have that script write its progress to a log in
+  the mapped folder before anything else, so a stall can be seen from the host. The mapped
+  folder can attach a moment after sign-in, so wait for the script file to exist before running
+  it.
+- **MSIs and signed installers can crawl or hang** while Smart App Control checks their
+  reputation ([Windows-Sandbox#68](https://github.com/microsoft/Windows-Sandbox/issues/68)).
+  Run this in the Sandbox before installing anything:
+  ```
+  reg add "HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy" /v VerifiedAndReputablePolicyState /t REG_DWORD /d 0 /f
+  CiTool.exe --refresh --json
+  ```
+  Keep `--json`: without it CiTool asks for confirmation, and once that signed the Sandbox out,
+  which closes it. Without the fix, the check usually finishes within two minutes if networking
+  is on (the default), but with networking off it never finishes.
+- **Signing out closes the Sandbox,** and everything in it is lost.
+- **If the logon command doesn't run** (most often right after a Sandbox was force-closed),
+  close it, wait 20 seconds and start it again. Restarting it over and over without a pause
+  fails with a "too many sessions" error from the mapped folder.
+- **Uninstallers can exit before they're done:** NSIS ones return early (see
+  [Uninstall scripts](#uninstall-scripts)), and Qt Installer Framework's deletes its own file a
+  few seconds after it exits. Wait for the folder to go before calling an uninstall failed.
 
 ## Website
 
